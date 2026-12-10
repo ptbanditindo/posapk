@@ -139,7 +139,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
       showSnack(context, 'Belum ada pelanggan lain untuk digabung.', error: true);
       return;
     }
-    int? targetId = targets.first.id;
+    // Tujuan dipilih sendiri oleh pengguna: pilihan bawaan berisiko
+    // menggabung ke pelanggan yang salah.
+    int? targetId;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -179,16 +181,27 @@ class _CustomersScreenState extends State<CustomersScreen> {
               child: const Text('Batal'),
             ),
             FilledButton(
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: targetId == null
+                  ? null
+                  : () => Navigator.pop(context, true),
               child: const Text('Gabungkan'),
             ),
           ],
         ),
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
     final target = targetId;
     if (target == null) return;
+    final targetName = targets.firstWhere((item) => item.id == target).nama;
+    final yakin = await confirmAction(
+      context,
+      title: 'Gabung ke "$targetName"?',
+      message: 'Semua unit dan nota "${source.nama}" pindah ke "$targetName", '
+          'lalu "${source.nama}" dihapus. Ini tidak bisa dibatalkan.',
+      confirmLabel: 'Ya, gabungkan',
+    );
+    if (!yakin) return;
     try {
       await AppDatabase.instance.mergeCustomers(
         sourceId: source.id,
@@ -705,7 +718,7 @@ class _CustomerEditDialogState extends State<_CustomerEditDialog> {
     _alamat = TextEditingController(text: widget.customer.alamat ?? '');
     final limit = (widget.row['limit_kredit_cents'] as num?)?.toInt() ?? 0;
     _limit = TextEditingController(
-      text: limit > 0 ? formatRupiahPlain(limit) : '',
+      text: limit > 0 ? formatRupiahInput(limit) : '',
     );
     _waConsent = widget.row['wa_consent'] != 0;
     _doNotContact = widget.row['do_not_contact'] == 1;

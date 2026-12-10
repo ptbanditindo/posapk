@@ -767,6 +767,10 @@ class _PosScreenState extends State<PosScreen> {
         _alasanDiskon.clear();
         _bayar.clear();
         _bayarPas = false;
+        // Nota berikutnya biasanya untuk pelanggan lain: jangan sampai
+        // utangnya tercatat ke pelanggan nota sebelumnya.
+        _customerId = null;
+        _units = [];
         _unitId = null;
         _mechanicIds.clear();
         _requestId = newSyncId();
@@ -855,10 +859,12 @@ class _PosScreenState extends State<PosScreen> {
             txn: txn,
           ),
         );
-      } on StateError catch (error) {
-        if (asked || !error.message.contains('persetujuan')) rethrow;
+      } catch (error) {
+        if (asked || !isApprovalRequired(error)) rethrow;
         final secret = await _askApproval(settings);
-        if (secret == null) return null;
+        // Batal persetujuan berbeda dengan "penyimpanan estimasi dimatikan":
+        // keranjang harus tetap utuh dan tidak ada yang dicetak.
+        if (secret == null) throw const _ApprovalCancelled();
         asked = true;
         if (settings?.approverMode == approverEmployee) {
           approverSecret = secret;
@@ -916,12 +922,18 @@ class _PosScreenState extends State<PosScreen> {
         _alasanDiskon.clear();
         _bayar.clear();
         _bayarPas = false;
+        // Nota berikutnya biasanya untuk pelanggan lain: jangan sampai
+        // utangnya tercatat ke pelanggan nota sebelumnya.
+        _customerId = null;
+        _units = [];
         _unitId = null;
         _mechanicIds.clear();
         _requestId = newSyncId();
         _garansiBarang = false;
         _unitDitinggal = false;
       });
+    } on _ApprovalCancelled {
+      // Pengguna membatalkan; biarkan isian apa adanya.
     } catch (error) {
       if (mounted) showSnack(context, 'Gagal menyimpan: $error', error: true);
     } finally {
@@ -1037,8 +1049,8 @@ class _PosScreenState extends State<PosScreen> {
           enqueueCommission: (txn, commissionId) =>
               SyncService.instance.enqueueCommission(commissionId, txn: txn),
         );
-      } on StateError catch (error) {
-        if (approvalPrompts >= 1 || !error.message.contains('persetujuan')) {
+      } catch (error) {
+        if (approvalPrompts >= 1 || !isApprovalRequired(error)) {
           rethrow;
         }
         final secret = await _askApproval(settings);
@@ -2569,4 +2581,8 @@ class _ApprovalDialogState extends State<_ApprovalDialog> {
 
 extension _FirstOrNull<T> on Iterable<T> {
   T? get firstOrNull => isEmpty ? null : first;
+}
+
+class _ApprovalCancelled implements Exception {
+  const _ApprovalCancelled();
 }

@@ -831,6 +831,16 @@ extension NoteSyncDatabase on AppDatabase {
       }
       return changed ? 'updated' : 'duplicate';
     }
+    // Pengumuman nomor hasil renumber hanya membawa sync_id dan no_nota.
+    // Bila nota aslinya belum tiba, jangan buat nota kosong: nota final tidak
+    // akan ditulis ulang saat isi aslinya datang.
+    if (!record.containsKey('total_servis') &&
+        !record.containsKey('waktu_service')) {
+      throw RetryableSyncException(
+        'Nomor nota menunggu nota asal diterapkan.',
+        code: 'nota_butuh_induk',
+      );
+    }
     final customerSync = customer['sync_id'] as String? ?? '';
     int? customerId;
     if (customerSync.isNotEmpty) {
@@ -1629,7 +1639,9 @@ WHERE sr.service_record_id = ? AND sr.deleted_at IS NULL
         [recordId, lineType, lineSync],
       );
       final returned = (returnedRows.first['total'] as num?)?.toInt() ?? 0;
-      if (returned + entry.value > soldMilli) {
+      // Retur yang sudah dibatalkan tidak memakan sisa qty.
+      final incomingVoid = '${retur['status'] ?? 'AKTIF'}' == 'VOID';
+      if (!incomingVoid && returned + entry.value > soldMilli) {
         await _recordReturnConflict(
           txn,
           returSync: syncId,
@@ -1751,6 +1763,20 @@ WHERE sr.service_record_id = ? AND sr.deleted_at IS NULL
         namaItem: '${item['deskripsi'] ?? ''}',
         alasan: 'Retur $noNota',
       );
+    }
+    // Retur yang tiba sudah VOID (mis. lewat permintaan data per tanggal):
+    // efeknya langsung dibalik lewat jalur pembatalan yang sama, sehingga
+    // stok dan qty retur kembali seperti sebelum retur.
+    if ('${retur['status'] ?? 'AKTIF'}' == 'VOID') {
+      final inserted = await txn.query(
+        'sale_returns',
+        where: 'id = ?',
+        whereArgs: [returnId],
+        limit: 1,
+      );
+      if (inserted.isNotEmpty) {
+        await _applyReturnVoidRemote(txn, inserted.first, retur, recordId);
+      }
     }
     return 'added';
   }

@@ -188,6 +188,8 @@ class SyncConflictRules {
     'saldo_awal_ganda',
     'saldo_awal_stok_berubah',
     'fitur_nonaktif',
+    // Nota versi lama tanpa snapshot PPN: diterima, pemilik meninjau.
+    'ppn_tanpa_snapshot',
   };
 
   static const Set<String> priceEntities = {'harga_jasa'};
@@ -211,6 +213,11 @@ class SyncConflictRules {
     'akun_pengirim_nonaktif',
     'toko_tidak_cocok',
     'pembayaran_ppn_melebihi_sisa',
+    // Tidak akan berhasil walau dicoba ulang: tanpa ini delta di-rollback
+    // berulang sampai jadi dead-letter (sekitar 4 jam).
+    'transisi_status_dilarang',
+    'tutup_buku_bentrok',
+    'entity_belum_didukung',
   };
 
   static bool isFinal(String reason) =>

@@ -43,7 +43,14 @@ class _PrinterSettingsScreenState extends State<PrinterSettingsScreen> {
       ),
     );
     if (result == null) return;
-    final next = [..._printers];
+    // Printer yang baru dijadikan utama harus menggantikan utama lama;
+    // penyimpanan hanya mempertahankan tanda utama pertama di daftar.
+    final next = [
+      for (final item in _printers)
+        result.utama && item.id != result.id
+            ? item.copyWith(utama: false)
+            : item,
+    ];
     final index = next.indexWhere((item) => item.id == result.id);
     if (index >= 0) {
       next[index] = result;

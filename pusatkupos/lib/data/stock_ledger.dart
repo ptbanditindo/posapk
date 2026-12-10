@@ -61,6 +61,10 @@ class StockLedger {
     required String jenis,
     required int deltaMilli,
     int? unitCostCents,
+    /// Hanya untuk void/retur pembelian: barang keluar dinilai dengan harga
+    /// belinya sendiri, bukan modal rata-rata, agar nilai sisa stok kembali
+    /// seperti sebelum pembelian itu.
+    bool outAtUnitCost = false,
     required String sumberEntity,
     required String sumberSyncId,
     String? movementSyncId,
@@ -148,6 +152,7 @@ class StockLedger {
       beforeMilli: before,
       deltaMilli: deltaMilli,
       unitCostCents: unitCostCents,
+      outAtUnitCost: outAtUnitCost,
       masterCostCents: (stock['harga_modal'] as num?)?.toInt() ?? 0,
       updatedAt: stamp,
     );
@@ -317,6 +322,7 @@ class StockLedger {
     required int beforeMilli,
     required int deltaMilli,
     required int? unitCostCents,
+    bool outAtUnitCost = false,
     required int masterCostCents,
     required String updatedAt,
   }) async {
@@ -333,8 +339,11 @@ class StockLedger {
       usedUnitCost = unitCostCents ?? (avg > 0 ? avg : masterCostCents);
       value += (deltaMilli * usedUnitCost) ~/ 1000;
     } else if (deltaMilli < 0) {
-      usedUnitCost = avg;
-      value -= ((-deltaMilli) * avg) ~/ 1000;
+      usedUnitCost =
+          outAtUnitCost && unitCostCents != null && unitCostCents > 0
+              ? unitCostCents
+              : avg;
+      value -= ((-deltaMilli) * usedUnitCost) ~/ 1000;
     }
     var afterQty = beforeMilli + deltaMilli;
     if (afterQty < 0) afterQty = 0;
@@ -342,6 +351,12 @@ class StockLedger {
     if (afterQty == 0) {
       value = 0;
       avg = 0;
+    } else if (beforeMilli < 0 && deltaMilli > 0) {
+      // Barang masuk menutup stok minus: sebagian sudah terjual lebih dulu,
+      // jadi sisa stok bernilai harga masuk, bukan nilai masuk dibagi sisa
+      // (yang membuat modal rata-rata melonjak). Sama dengan hasil rebuild.
+      avg = usedUnitCost;
+      value = (afterQty * avg) ~/ 1000;
     } else {
       avg = (value * 1000 + afterQty ~/ 2) ~/ afterQty;
     }

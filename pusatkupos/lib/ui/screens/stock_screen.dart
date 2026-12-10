@@ -645,10 +645,10 @@ class _StockDialogState extends State<_StockDialog> {
     _kode = TextEditingController(text: item?.kode ?? '');
     _nama = TextEditingController(text: item?.nama ?? '');
     _modal = TextEditingController(
-      text: item == null ? '' : formatRupiahPlain(item.hargaModalCents),
+      text: item == null ? '' : formatRupiahInput(item.hargaModalCents),
     );
     _jual = TextEditingController(
-      text: item == null ? '' : formatRupiahPlain(item.hargaJualCents),
+      text: item == null ? '' : formatRupiahInput(item.hargaJualCents),
     );
     _desimal = item?.desimal ?? 0;
     _jumlah = TextEditingController(

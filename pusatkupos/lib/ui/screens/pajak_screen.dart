@@ -564,7 +564,7 @@ class _PaymentDialogState extends State<_PaymentDialog> {
   @override
   void initState() {
     super.initState();
-    _nominal = TextEditingController(text: formatRupiahPlain(widget.sisa));
+    _nominal = TextEditingController(text: formatRupiahInput(widget.sisa));
   }
 
   @override

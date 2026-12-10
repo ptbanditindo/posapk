@@ -14,6 +14,8 @@ import 'package:pusatkupos/data/sale_return_service.dart';
 import 'package:pusatkupos/data/secure_store.dart';
 import 'package:pusatkupos/data/store_settings.dart';
 import 'package:pusatkupos/data/supplier_service.dart';
+import 'package:pusatkupos/data/pairing_service.dart';
+import 'package:pusatkupos/data/stock_ledger.dart';
 import 'package:pusatkupos/sync/crypto.dart';
 import 'package:pusatkupos/sync/store_key_ring.dart';
 import 'package:pusatkupos/sync/sync_secrets.dart';
@@ -278,5 +280,149 @@ void main() {
       // Versi kunci lama ikut terbawa agar data lama tetap bisa dibuka.
       expect(result!.keys.keys.toSet(), {1, 2});
     });
+  });
+
+  // --- Temuan verifikasi tahap kedua -------------------------------------
+
+  Future<Map<String, Object?>> balance(int stockId) async {
+    final sync = (await db.db.query(
+      'stock_items',
+      columns: ['sync_id'],
+      where: 'id = ?',
+      whereArgs: [stockId],
+    ))
+        .first['sync_id'];
+    return (await db.db.query(
+      'stock_balances',
+      where: 'stock_sync_id = ?',
+      whereArgs: [sync],
+    ))
+        .first;
+  }
+
+  test('modal rata-rata tidak melonjak setelah stok minus ditutup', () async {
+    final stockId = await db.saveStockItem(
+      kode: 'OLI-01',
+      nama: 'Oli mesin',
+      hargaModalCents: 1000 * rb,
+      hargaJualCents: 1500 * rb,
+      jumlah: 0,
+      stokMinimum: 0,
+      actor: owner,
+    );
+    await db.db.transaction((txn) async {
+      await StockLedger.instance.apply(
+        txn,
+        stockItemId: stockId,
+        jenis: 'KELUAR',
+        deltaMilli: -5000,
+        sumberEntity: 'uji',
+        sumberSyncId: newSyncId(),
+        allowNegative: true,
+      );
+      await StockLedger.instance.apply(
+        txn,
+        stockItemId: stockId,
+        jenis: 'MASUK',
+        deltaMilli: 10000,
+        unitCostCents: 1000 * rb,
+        sumberEntity: 'uji',
+        sumberSyncId: newSyncId(),
+      );
+    });
+    final row = await balance(stockId);
+    // Dulu 2.000: nilai 10 barang dibagi sisa 5.
+    expect(row['avg_cost_cents'], 1000 * rb);
+    expect(row['qty_milli'], 5000);
+  });
+
+  test('batal pembelian mengembalikan nilai stok ke semula', () async {
+    for (final key in [featureSupplierHub, featurePurchaseDebt]) {
+      await FeatureFlagsService.instance.setEnabled(
+        key: key,
+        enabled: true,
+        actor: owner,
+      );
+    }
+    final stockId = await db.saveStockItem(
+      kode: 'KMP-01',
+      nama: 'Kampas rem',
+      hargaModalCents: 1000 * rb,
+      hargaJualCents: 1500 * rb,
+      jumlah: 10,
+      stokMinimum: 0,
+      actor: owner,
+    );
+    final supplierId = await SupplierService.instance.saveSupplier(
+      nama: 'Toko Onderdil Jaya',
+      actor: owner,
+    );
+    final purchaseId = await PurchaseService.instance.createPurchase(
+      input: PurchaseInput(
+        supplierId: supplierId,
+        lines: [
+          PurchaseLineInput(
+            stockItemId: stockId,
+            qtyMilli: 10000,
+            hargaSatuan: 3000 * rb,
+          ),
+        ],
+        terminHari: 30,
+        requestId: newSyncId(),
+      ),
+      actor: owner,
+    );
+    expect((await balance(stockId))['avg_cost_cents'], 2000 * rb);
+    await PurchaseService.instance.voidPurchase(
+      purchaseId: purchaseId,
+      reason: 'Salah supplier',
+      actor: owner,
+    );
+    final row = await balance(stockId);
+    expect(row['qty_milli'], 10000);
+    // Dulu 2.000: barang keluar dinilai rata-rata, bukan harga belinya.
+    expect(row['avg_cost_cents'], 1000 * rb);
+    expect(row['value_cents'], 10000 * rb);
+  });
+
+  test('pengaturan toko dibaca dari toko sinkron, bukan baris bawaan',
+      () async {
+    final bawaan = await StoreSettingsService.instance.ensure();
+    await db.db.insert('store_settings', {
+      ...(await db.db.query('store_settings')).first,
+      'store_id': 'toko-pemilik',
+      'sync_id': newSyncId(),
+      'zona_waktu': 'Asia/Makassar',
+      'updated_at': DateTime(2020).toIso8601String(),
+    });
+    await db.setSetting('sync.store_id', 'toko-pemilik');
+    final dipakai = await StoreSettingsService.instance.read();
+    expect(dipakai!.storeId, 'toko-pemilik');
+    expect(dipakai.zonaWaktu, 'Asia/Makassar');
+    expect(bawaan.storeId, isNot('toko-pemilik'));
+  });
+
+  test('akses akun karyawan diambil dari payload bertanda tangan', () {
+    final dariRelay = {
+      'sync_id': 'akun-1',
+      'role_base': 'OWNER',
+      'extra_permissions': ['semua'],
+      'store_ids': ['toko-a', 'toko-b'],
+      'aktif': true,
+      'password_hash': 'h',
+    };
+    final ditandatangani = {
+      'account_sync_id': 'akun-1',
+      'role_base': 'KASIR',
+      'extra_permissions': ['buat_nota'],
+      'store_ids': ['toko-a'],
+      'aktif': false,
+    };
+    final hasil = applySignedAccess(dariRelay, ditandatangani);
+    expect(hasil['role_base'], 'KASIR');
+    expect(hasil['extra_permissions'], ['buat_nota']);
+    expect(hasil['store_ids'], ['toko-a']);
+    expect(hasil['aktif'], false);
+    expect(hasil['password_hash'], 'h');
   });
 }

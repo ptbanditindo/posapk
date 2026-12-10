@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -480,9 +481,18 @@ Future<void> _serve(Database db, RelayConfig config) async {
     'google_login': config.googleClientId.isNotEmpty,
     'license_public_key': await server.license.publicKey(),
   }));
-  await ProcessSignal.sigint.watch().first;
+  // Docker/systemd menghentikan proses dengan SIGTERM; Ctrl+C mengirim
+  // SIGINT. Keduanya menutup HTTP dan database dengan rapi.
+  final stop = Completer<void>();
+  void onSignal(ProcessSignal _) {
+    if (!stop.isCompleted) stop.complete();
+  }
+  ProcessSignal.sigint.watch().listen(onSignal);
+  if (!Platform.isWindows) ProcessSignal.sigterm.watch().listen(onSignal);
+  await stop.future;
   await http.close();
   await db.close();
+  exit(0);
 }
 
 /// Alamat database tanpa password, untuk ditulis ke log.

@@ -724,6 +724,73 @@ class BackupService {
   }
 
   /// True bila arsip memerlukan passphrase buatan pengguna.
+  /// Memeriksa arsip dan passphrase tanpa menyentuh database aktif.
+  /// Mengembalikan pesan kesalahan, atau null bila arsip bisa dibuka.
+  /// Dipakai layar pemulihan awal sebelum database lama dikarantina, agar
+  /// passphrase yang salah tidak berujung aplikasi terbuka dengan data kosong.
+  Future<String?> checkArchive(String path, {String? passphrase}) async {
+    try {
+      if (await platform.fileSize(path) > _maxBackupArchiveBytes) {
+        return 'Berkas backup melebihi batas 512 MB.';
+      }
+      final archive = ZipDecoder().decodeBytes(await platform.readFile(path));
+      final manifest = _readManifest(archive);
+      if (manifest == null) return 'Arsip bukan backup PusatkuPOS.';
+      final format = manifest['format'];
+      final List<Map<String, dynamic>> entries;
+      if (format == _backupFormat) {
+        final stores = manifest['stores'];
+        if (stores is! List || stores.isEmpty) {
+          return 'Arsip tidak memuat daftar toko.';
+        }
+        entries = [
+          for (final entry in stores)
+            if (entry is Map) Map<String, dynamic>.from(entry),
+        ];
+      } else if (format == _singleStoreFormat) {
+        entries = [manifest];
+      } else if (format == 1) {
+        return null; // Format 1 tidak terenkripsi passphrase.
+      } else {
+        return 'Versi backup tidak didukung.';
+      }
+      for (final entry in entries) {
+        final payloadName = '${entry['payload'] ?? 'pusatkupos.db'}';
+        final file = archive.files
+            .where((item) => item.name == payloadName)
+            .firstOrNull;
+        if (file == null) return 'Berkas database di dalam arsip tidak ada.';
+        final cipher = entry['cipher'];
+        if (cipher is! Map) return 'Metadata enkripsi backup tidak lengkap.';
+        final meta = Map<String, dynamic>.from(cipher);
+        var secret = passphrase?.trim() ?? '';
+        if (secret.isEmpty && '${meta['scope']}' == 'auto') {
+          secret = await SecureStore.instance.read(_autoPassphraseKey) ?? '';
+        }
+        if (secret.isEmpty) {
+          return 'Backup terkunci passphrase. Masukkan passphrase yang '
+              'dipakai saat membuat backup.';
+        }
+        final List<int> plain;
+        try {
+          plain = await _decryptPayload(
+            List<int>.from(file.content as List<int>),
+            meta,
+            secret,
+          );
+        } catch (_) {
+          return 'Passphrase salah atau berkas backup rusak.';
+        }
+        if (sha256.convert(plain).toString() != '${entry['sha256'] ?? ''}') {
+          return 'Checksum backup tidak cocok.';
+        }
+      }
+      return null;
+    } catch (error) {
+      return 'Berkas backup tidak bisa dibaca: $error';
+    }
+  }
+
   Future<bool> needsPassphrase(String path) async {
     try {
       if (await platform.fileSize(path) > _maxBackupArchiveBytes) return false;
@@ -1408,6 +1475,41 @@ class BackupService {
       rethrow;
     }
 
+    // Nomor urut outbox lama tiap toko dicatat sebelum berkasnya diganti.
+    // Backup lebih lama memuat seq lebih kecil; tanpa lantai ini relay
+    // menolak amplop baru (seq_conflict) dan sinkron tersendat berjam-jam.
+    // Sekalian, antrean sinkron yang belum terkirim diperiksa di setiap toko
+    // yang akan ditimpa, bukan hanya toko aktif.
+    final oldSeqFloor = <String, int>{};
+    String? pendingElsewhere;
+    if (StoreRegistry.instance.isOpen) {
+      final originalId = db.activeStoreId;
+      for (final store in restored) {
+        try {
+          final existing = await StoreRegistry.instance.byId(store.storeId);
+          if (existing == null) continue;
+          await db.switchStore(existing);
+          final floor = int.tryParse(
+                await db.getSetting('device.seq_floor') ?? '',
+              ) ??
+              0;
+          final maxSeq = await _maxOutboxSeq();
+          oldSeqFloor[store.storeId] = floor > maxSeq ? floor : maxSeq;
+          pendingElsewhere ??= await _restoreOutboxGuard(manifest);
+        } catch (_) {
+          // Toko lama tidak bisa dibuka: lantai seq tidak diketahui.
+        }
+      }
+      if (originalId != null) {
+        final original = await StoreRegistry.instance.byId(originalId);
+        if (original != null) await db.switchStore(original);
+      }
+    }
+    if (pendingElsewhere != null) {
+      await _discardStagedRestores(restored);
+      return BackupResult(ok: false, message: pendingElsewhere);
+    }
+
     await db.checkpoint();
     final safety = <String, String>{};
     for (final store in restored) {
@@ -1482,8 +1584,23 @@ class BackupService {
         (record) => record.storeId == requestedActive,
         orElse: () => records.first,
       );
+      // Toko yang dibuat setelah backup tidak ada di arsip. Berkasnya tidak
+      // disentuh restore, jadi tetap didaftarkan agar tidak hilang dari
+      // daftar toko.
+      final restoredIds = records.map((record) => record.storeId).toSet();
+      final restoredPaths =
+          records.map((record) => record.databasePath).toSet();
+      final kept = <StoreRecord>[];
+      for (final store in await StoreRegistry.instance.stores()) {
+        if (restoredIds.contains(store.storeId) ||
+            restoredPaths.contains(store.databasePath)) {
+          continue;
+        }
+        if (await platform.fileSize(store.databasePath) <= 0) continue;
+        kept.add(store);
+      }
       await StoreRegistry.instance.replaceAll(
-        records,
+        [...records, ...kept],
         activeStoreId: activeRecord.storeId,
       );
     } catch (error) {
@@ -1516,7 +1633,9 @@ class BackupService {
         final existingFloor =
             int.tryParse(await db.getSetting('device.seq_floor') ?? '') ?? 0;
         final newMaxSeq = await _maxOutboxSeq();
-        final floor = existingFloor > newMaxSeq ? existingFloor : newMaxSeq;
+        var floor = existingFloor > newMaxSeq ? existingFloor : newMaxSeq;
+        final oldFloor = oldSeqFloor[record.storeId] ?? 0;
+        if (oldFloor > floor) floor = oldFloor;
         await db.setSetting('device.seq_floor', '$floor');
         await db.setSetting('device.kode_lokal', newDeviceCode());
         await db.setSetting('sync.restore_requires_bootstrap', '1');

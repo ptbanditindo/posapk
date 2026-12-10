@@ -431,6 +431,9 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       ),
     );
     if (pin == null || !mounted) {
+      // Identitas pemilik sudah dibuat sesaat lalu di proses ini, tetapi PIN
+      // belum dipasang. Coba lagi tidak boleh menagih kode pemulihan.
+      if (ownerPin) SessionService.allowOwnerRebind = true;
       if (profile.isViewer) {
         await SecureStore.instance.delete('owner.enroll_token');
         await AppDatabase.instance.useMainDatabase();

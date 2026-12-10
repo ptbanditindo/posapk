@@ -56,6 +56,19 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     if (selected != null && premium) await _loadSelected();
   }
 
+  /// Ganti karyawan terpilih dan buang angka karyawan sebelumnya agar layar
+  /// tidak menampilkan gaji orang lain.
+  void _select(String syncId) {
+    if (_selected == syncId && _summary != null) return;
+    setState(() {
+      _selected = syncId;
+      _summary = null;
+      _debts = [];
+      _salaryPayments = [];
+    });
+    _loadSelected();
+  }
+
   Future<void> _loadSelected() async {
     final selected = _selected;
     if (selected == null) return;
@@ -124,7 +137,18 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       return;
     }
     final selected = _selected;
-    if (selected == null) return;
+    final summary = _summary;
+    // Konfirmasi harus menyebut karyawan yang benar-benar akan dibayar.
+    if (selected == null ||
+        summary == null ||
+        summary.employeeSyncId != selected) {
+      showSnack(
+        context,
+        'Data karyawan belum selesai dimuat. Coba lagi sebentar.',
+        error: true,
+      );
+      return;
+    }
     final bonusText = _bonus.text.trim();
     final bonus = bonusText.isEmpty ? 0 : tryParseRupiahToCents(bonusText);
     if (bonus == null || bonus < 0) {
@@ -139,7 +163,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
       context,
       title: 'Bayar gaji',
       message:
-          'Bayar imbalan siklus ini untuk ${_summary?.nama ?? 'karyawan'}? '
+          'Bayar imbalan siklus ini untuk ${summary.nama}? '
           'Hutang karyawan akan dipotong otomatis.',
       confirmLabel: 'Bayar',
     );
@@ -309,9 +333,12 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                 contentPadding: EdgeInsets.zero,
                 leading: CircleAvatar(
                   child: Text(
-                    '${employee['nama'] ?? '?'}'
-                        .substring(0, 1)
-                        .toUpperCase(),
+                    () {
+                      final nama = '${employee['nama'] ?? ''}'.trim();
+                      return nama.isEmpty
+                          ? '?'
+                          : nama.substring(0, 1).toUpperCase();
+                    }(),
                   ),
                 ),
                 title: Text(
@@ -327,7 +354,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
                 trailing: _canManage
                     ? TextButton(
                         onPressed: () {
-                          setState(() => _selected = '${employee['sync_id']}');
+                          _select('${employee['sync_id']}');
                           _editCompensation();
                         },
                         child: const Text('Atur imbalan'),
@@ -480,8 +507,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
           .toList(),
       onChanged: (value) {
         if (value == null) return;
-        setState(() => _selected = value);
-        _loadSelected();
+        _select(value);
       },
     );
   }
@@ -561,7 +587,7 @@ class _CompensationDialogState extends State<_CompensationDialog> {
     _mode = '${employee['komisi_mode'] ?? 'PERSEN'}';
     _periode = '${employee['payroll_period'] ?? 'BULANAN'}';
     _gaji = TextEditingController(
-      text: formatRupiahPlain((employee['gaji_bulanan'] as num?)?.toInt() ?? 0),
+      text: formatRupiahInput((employee['gaji_bulanan'] as num?)?.toInt() ?? 0),
     );
     // Mode NOMINAL disimpan dalam sen (seperti uang lain), mode PERSEN
     // berupa angka persen biasa.

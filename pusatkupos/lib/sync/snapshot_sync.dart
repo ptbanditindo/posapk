@@ -155,6 +155,9 @@ extension SnapshotDatabase on AppDatabase {
     required String storeId,
     required String deviceId,
     List<String> activeDeviceIds = const [],
+    /// Kunci toko versi lama. Snapshot tidak mencatat versi kunci, jadi
+    /// setelah rotasi snapshot lama dibuka dengan kunci yang dulu dipakai.
+    List<List<int>> olderKeys = const [],
   }) async {
     final nested = snapshot['snapshot'];
     final data = nested is Map
@@ -309,7 +312,20 @@ extension SnapshotDatabase on AppDatabase {
       signature,
     );
     if (!valid) throw StateError('Tanda tangan snapshot tidak valid.');
-    final raw = await decryptPayload(storeKey, ciphertext, nonce);
+    List<int>? raw;
+    Object? decryptError;
+    for (final key in [storeKey, ...olderKeys]) {
+      try {
+        raw = await decryptPayload(key, ciphertext, nonce);
+        break;
+      } catch (error) {
+        decryptError ??= error;
+      }
+    }
+    if (raw == null) {
+      throw StateError('Snapshot tidak bisa dibuka dengan kunci toko: '
+          '$decryptError');
+    }
     if (sha256Hex(raw) != checksum) {
       throw StateError('Checksum snapshot tidak cocok.');
     }

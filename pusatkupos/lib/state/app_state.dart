@@ -145,16 +145,16 @@ class AppState extends ChangeNotifier {
         .map((row) => '${row['store_id']}')
         .toSet();
     if (activeStores.isNotEmpty && !activeStores.contains(storeId)) {
-      throw StateError('Akun ini tidak memiliki akses ke toko tersebut.');
+      _denyAccess('Akun ini tidak memiliki akses ke toko tersebut.');
     }
     final access = accessRows
         .where((row) => '${row['store_id']}' == storeId)
         .toList();
     if (access.isEmpty && !current.storeIds.contains(storeId)) {
-      throw StateError('Akun ini tidak memiliki akses ke toko tersebut.');
+      _denyAccess('Akun ini tidak memiliki akses ke toko tersebut.');
     }
     if (access.isNotEmpty && (access.first['aktif'] as int? ?? 1) == 0) {
-      throw StateError('Akses akun ke toko ini sudah dicabut.');
+      _denyAccess('Akses akun ke toko ini sudah dicabut.');
     }
     final role = access.isNotEmpty
         ? '${access.first['role_base'] ?? current.role}'
@@ -185,6 +185,14 @@ class AppState extends ChangeNotifier {
       storeIds: activeStores.isEmpty ? current.storeIds : activeStores.toList(),
     );
     notifyListeners();
+  }
+
+  /// Database sudah berpindah ke toko baru saat izin dihitung, jadi sesi
+  /// harus dikunci: izin toko lama tidak boleh terbawa ke toko ini.
+  Never _denyAccess(String message) {
+    operator = null;
+    notifyListeners();
+    throw StateError(message);
   }
 
   Future<void> saveStoreInfo(String nama, String alamat) async {

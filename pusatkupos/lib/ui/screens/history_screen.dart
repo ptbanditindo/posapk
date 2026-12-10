@@ -692,16 +692,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
     BuildContext context,
     int sisaCents,
   ) async {
-    final nominal = TextEditingController(text: formatRupiahPlain(sisaCents));
+    final nominal = TextEditingController(text: formatRupiahInput(sisaCents));
     // Kunci dibuat sekali per percobaan agar pengiriman ulang tidak
     // menggandakan pembayaran.
     final requestId = 'settle-${newSyncId()}';
     var metode = 'CASH';
+    // Di luar builder agar pesan tetap ada saat dialog digambar ulang.
+    String? error;
     final result = await showDialog<_SettlementInput>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
-          String? error;
           return AlertDialog(
             scrollable: true,
             title: const Text('Terima pelunasan'),
@@ -772,7 +773,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     int currentCents,
   ) async {
     final nominal = TextEditingController(
-      text: formatRupiahPlain(currentCents),
+      text: formatRupiahInput(currentCents),
     );
     final reason = TextEditingController();
     String? error;
@@ -1501,7 +1502,7 @@ class _CommissionDialogState extends State<_CommissionDialog> {
     _controllers = {
       for (final row in widget.rows)
         row.employeeSyncId: TextEditingController(
-          text: formatRupiahPlain(row.finalCents),
+          text: formatRupiahInput(row.finalCents),
         ),
     };
   }

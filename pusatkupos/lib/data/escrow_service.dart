@@ -152,6 +152,29 @@ class EscrowService {
       ),
       'key_id': activeKeyId,
     };
+    // Kunci versi lama ikut dibungkus: data relay dan arsip dari sebelum
+    // rotasi kunci tetap bisa dibuka setelah pulih dari escrow.
+    for (final entry in storeCiphers.entries) {
+      final ring = entry.key == storeId
+          ? await SyncService.instance.storeKeyRing()
+          : await SyncService.instance.storeKeyRing(storeId: entry.key);
+      if (ring == null) continue;
+      final current = '${(entry.value as Map)['key_id'] ?? ''}';
+      final older = <Map<String, Object?>>[];
+      for (final key in ring.keys.values) {
+        final keyId = keyIdFor(key);
+        if (keyId == current) continue;
+        older.add({
+          ...await _encrypt(
+            await deriveEscrowStoreKey(master, entry.key),
+            key,
+            aad: utf8.encode('store:${entry.key}:$keyId'),
+          ),
+          'key_id': keyId,
+        });
+      }
+      if (older.isNotEmpty) (entry.value as Map)['older'] = older;
+    }
     final phrase = generateRecoveryPhrase(_randomBytes(recoveryWordCount));
     final salt = _randomBytes(16);
     final createdAtIso = nowIso();
@@ -441,6 +464,7 @@ class EscrowService {
       (key, value) => MapEntry('$key', value),
     );
     final storeKeys = <String, List<int>>{};
+    final olderKeys = <String, List<List<int>>>{};
     final storeIds = <String>[];
     for (final entry in stores.entries) {
       final storeId = entry.key;
@@ -458,6 +482,22 @@ class EscrowService {
       }
       storeKeys[storeId] = key;
       storeIds.add(storeId);
+      final older = <List<int>>[];
+      for (final raw in (data['older'] as List? ?? const [])) {
+        if (raw is! Map) continue;
+        final item = raw.map((key, value) => MapEntry('$key', value));
+        final olderId = '${item['key_id'] ?? ''}';
+        final olderKey = await _decrypt(
+          await deriveEscrowStoreKey(master, storeId),
+          item,
+          aad: utf8.encode('store:$storeId:$olderId'),
+        );
+        if (olderId.isNotEmpty && olderId != keyIdFor(olderKey)) {
+          throw EscrowException('Penanda kunci lama toko $storeId tidak cocok.');
+        }
+        older.add(olderKey);
+      }
+      if (older.isNotEmpty) olderKeys[storeId] = older;
     }
     if (storeKeys.isEmpty) {
       throw EscrowException('Escrow tidak membuka kunci toko apa pun.');
@@ -472,6 +512,7 @@ class EscrowService {
       storeId: targetStore,
       storeIds: storeIds,
       storeKeys: storeKeys,
+      olderKeys: olderKeys,
     );
   }
 
@@ -514,6 +555,13 @@ class EscrowService {
       typed.ownerPrivate,
     );
     for (final entry in typed.storeKeys.entries) {
+      // Kunci lama dipasang lebih dulu; kunci aktif terakhir agar tetap aktif.
+      for (final older in typed.olderKeys[entry.key] ?? const <List<int>>[]) {
+        await SyncService.instance.installRecoveredStoreKey(
+          storeId: entry.key,
+          key: older,
+        );
+      }
       await SyncService.instance.installRecoveredStoreKey(
         storeId: entry.key,
         key: entry.value,
@@ -629,9 +677,11 @@ class _EscrowMaterial extends EscrowRestoreResult {
     required this.ownerPrivate,
     required this.ownerPublic,
     required this.storeKeys,
+    this.olderKeys = const {},
   });
 
   final String ownerPrivate;
   final String ownerPublic;
   final Map<String, List<int>> storeKeys;
+  final Map<String, List<List<int>>> olderKeys;
 }

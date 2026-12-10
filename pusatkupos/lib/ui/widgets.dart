@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/money.dart';
 import '../data/bengkel_profiles.dart';
+import '../data/price_rules.dart';
 
 class SectionCard extends StatelessWidget {
   const SectionCard({
@@ -253,3 +254,11 @@ Future<bool> confirmAction(
 }
 
 String unitTypeLabel(String value) => unitTypeInfoOf(value).label;
+
+/// Error yang berarti transaksi butuh PIN persetujuan pemilik atau
+/// penanggung jawab. Layanan memakai dua bentuk: [StateError] berisi kata
+/// "persetujuan" dan [PriceRuleViolation] berkode `persetujuan_diperlukan`
+/// (diskon melewati margin, harga di bawah batas).
+bool isApprovalRequired(Object error) =>
+    (error is StateError && error.message.contains('persetujuan')) ||
+    (error is PriceRuleViolation && error.code == 'persetujuan_diperlukan');

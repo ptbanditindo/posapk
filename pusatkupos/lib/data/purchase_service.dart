@@ -543,6 +543,7 @@ class PurchaseService {
           hlcWall: hlc.wall,
           hlcCounter: hlc.counter,
           sumberEntity: 'pembelian_void_item',
+          hargaPokokSatuan: (item['harga_pokok_satuan'] as num?)?.toInt(),
         );
       }
       await txn.update(
@@ -789,6 +790,7 @@ class PurchaseService {
           operator: actor.label,
           hlcWall: hlc.wall,
           hlcCounter: hlc.counter,
+          hargaPokokSatuan: (item['harga_pokok_satuan'] as num?)?.toInt(),
         );
       }
       final previousRefund =
@@ -1813,6 +1815,7 @@ class PurchaseService {
         operator: '${payload['dibuat_oleh'] ?? 'Perangkat lain'}',
         hlcWall: wall,
         hlcCounter: counter,
+        hargaPokokSatuan: modal > 0 ? modal : null,
       );
     }
     final totalDitagih = totalDpp + totalPpn;
@@ -2061,6 +2064,7 @@ class PurchaseService {
         hlcWall: wall,
         hlcCounter: counter,
         sumberEntity: 'pembelian_void_item',
+        hargaPokokSatuan: (item['harga_pokok_satuan'] as num?)?.toInt(),
       );
     }
     await txn.update(
@@ -2160,6 +2164,7 @@ class PurchaseService {
     required int hlcWall,
     required int hlcCounter,
     String sumberEntity = 'retur_pembelian_item',
+    int? hargaPokokSatuan,
   }) async {
     await StockLedger.instance.apply(
       txn,
@@ -2167,6 +2172,8 @@ class PurchaseService {
       stockSyncId: stockSyncId,
       jenis: 'KELUAR',
       deltaMilli: -qtyMilli,
+      unitCostCents: hargaPokokSatuan,
+      outAtUnitCost: hargaPokokSatuan != null,
       sumberEntity: sumberEntity,
       sumberSyncId: sumberSyncId,
       namaItem: nama,
@@ -2252,12 +2259,14 @@ class PurchaseService {
   Future<int> _recalculateTotals(DatabaseExecutor txn, int purchaseId) async {
     final purchaseRows = await txn.query(
       'supplier_purchases',
-      columns: ['total'],
+      columns: ['total', 'refund_accumulated_cents'],
       where: 'id = ?',
       whereArgs: [purchaseId],
       limit: 1,
     );
     if (purchaseRows.isEmpty) return 0;
+    final refundDiterima =
+        (purchaseRows.first['refund_accumulated_cents'] as num?)?.toInt() ?? 0;
     final total = (purchaseRows.first['total'] as num?)?.toInt() ?? 0;
     final paidRows = await txn.rawQuery(
       'SELECT COALESCE(SUM(nominal), 0) AS total FROM supplier_payments '
@@ -2272,7 +2281,10 @@ class PurchaseService {
     final paid = (paidRows.first['total'] as num?)?.toInt() ?? 0;
     final retur = (returnRows.first['total'] as num?)?.toInt() ?? 0;
     final net = total - retur;
-    final sisa = (net - paid) < 0 ? 0 : net - paid;
+    // Refund dari supplier mengurangi uang yang sudah dibayar. Tanpa ini,
+    // membatalkan retur yang sudah direfund membuat sisa utang terlalu kecil.
+    final paidNet = paid - refundDiterima;
+    final sisa = (net - paidNet) < 0 ? 0 : net - paidNet;
     final refund = (paid - net) < 0 ? 0 : paid - net;
     await txn.update(
       'supplier_purchases',

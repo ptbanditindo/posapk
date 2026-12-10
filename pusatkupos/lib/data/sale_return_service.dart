@@ -159,12 +159,32 @@ class SaleReturnService {
       final mode = record['pajak_mode'] as String? ?? pajakModeTanpa;
       final penanggung =
           record['pajak_penanggung'] as String? ?? pajakPenanggungPembeli;
-      final pajakNota = (record['pajak'] as num?)?.toInt() ?? 0;
       final baseNota =
           ((record['biaya_jasa'] as num?)?.toInt() ?? 0) +
           ((record['total_part'] as num?)?.toInt() ?? 0) -
           ((record['diskon'] as num?)?.toInt() ?? 0);
-      final dppNota = (record['pajak_dpp'] as num?)?.toInt() ?? baseNota;
+      // PPN retur mengikuti koreksi nota terakhir, sama seperti rekap PPN
+      // keluaran. Tanpa ini, retur setelah koreksi turun mengurangi PPN lebih
+      // besar dari yang dilaporkan dan rekap masa bisa negatif.
+      final koreksi = await txn.rawQuery(
+        '''
+        SELECT a.dpp_cents, a.ppn_cents FROM nota_adjustments a
+        WHERE a.nota_sync_id = ? AND a.deleted_at IS NULL
+        ORDER BY a.sync_hlc_wall DESC, a.sync_hlc_counter DESC, a.id DESC
+        LIMIT 1
+        ''',
+        [notaSyncId],
+      );
+      final koreksiDpp = koreksi.isEmpty
+          ? null
+          : (koreksi.first['dpp_cents'] as num?)?.toInt();
+      final koreksiPpn = koreksi.isEmpty
+          ? null
+          : (koreksi.first['ppn_cents'] as num?)?.toInt();
+      final pajakNota =
+          koreksiPpn ?? (record['pajak'] as num?)?.toInt() ?? 0;
+      final dppNota =
+          koreksiDpp ?? (record['pajak_dpp'] as num?)?.toInt() ?? baseNota;
       final previous = await txn.rawQuery(
         '''
         SELECT COALESCE(SUM(dpp), 0) AS dpp,

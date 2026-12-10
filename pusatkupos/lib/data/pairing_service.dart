@@ -80,7 +80,18 @@ class PairingService {
     )) {
       throw StateError('Tanda tangan izin karyawan tidak valid.');
     }
-    final accountId = await AccountService.instance.installRemoteAccount(account);
+    // Bagian `account` di respons tidak ditandatangani. Peran, izin, toko,
+    // dan status aktif diambil dari payload yang sudah diverifikasi, agar
+    // relay yang disusupi tidak bisa memperluas akses karyawan.
+    if ('${payload['account_sync_id'] ?? ''}' != '${account['sync_id'] ?? ''}') {
+      throw StateError('Izin bertanda tangan bukan untuk akun ini.');
+    }
+    final signedAccount = applySignedAccess(account, payload);
+    if (signedAccount['aktif'] == false) {
+      throw StateError('Akun karyawan ini sudah dinonaktifkan pemilik.');
+    }
+    final accountId =
+        await AccountService.instance.installRemoteAccount(signedAccount);
     // Kode pairing menggantikan password saat pemasangan; jangan memaksa
     // karyawan mengganti password yang tidak pernah ia masukkan.
     await AppDatabase.instance.db.update(
@@ -170,4 +181,25 @@ class PairingService {
       'permission_version': account['permission_version'],
     };
   }
+}
+
+/// Menimpa kolom akses akun dengan nilai dari payload izin yang sudah
+/// diverifikasi tanda tangannya.
+Map<String, Object?> applySignedAccess(
+  Map<String, Object?> account,
+  Map<String, Object?> payload,
+) {
+  final result = Map<String, Object?>.from(account);
+  for (final key in const [
+    'role_base',
+    'extra_permissions',
+    'permission_grants',
+    'store_ids',
+    'permission_version',
+    'username',
+  ]) {
+    if (payload.containsKey(key)) result[key] = payload[key];
+  }
+  if (payload.containsKey('aktif')) result['aktif'] = payload['aktif'];
+  return result;
 }

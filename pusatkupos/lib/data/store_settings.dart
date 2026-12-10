@@ -430,7 +430,26 @@ class StoreSettingsService {
 
   Future<StoreSettings?> read([DatabaseExecutor? executor]) async {
     final target = executor ?? AppDatabase.instance.db;
-    final rows = await target.query('store_settings', limit: 1);
+    // Satu database bisa memuat baris bawaan "utama" yang dibuat lebih dulu
+    // di HP karyawan, lalu baris milik toko pemilik yang tiba lewat sinkron.
+    // Urutan: toko sinkron (milik pemilik), lalu toko aktif lokal, lalu
+    // yang paling baru diubah.
+    final syncStore = await target.query(
+      'app_meta',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: ['sync.store_id'],
+      limit: 1,
+    );
+    final syncStoreId =
+        syncStore.isEmpty ? '' : '${syncStore.first['value'] ?? ''}';
+    final localStoreId = AppDatabase.instance.activeStoreId ?? 'utama';
+    final rows = await target.rawQuery(
+      'SELECT * FROM store_settings ORDER BY '
+      'CASE WHEN store_id = ? THEN 0 WHEN store_id = ? THEN 1 ELSE 2 END, '
+      'updated_at DESC LIMIT 1',
+      [syncStoreId, localStoreId],
+    );
     if (rows.isEmpty) return null;
     final settings = StoreSettings.fromRow(rows.first);
     setZonaWaktuToko(settings.zonaWaktu);

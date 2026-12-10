@@ -89,7 +89,7 @@ class _OpeningBalanceScreenState extends State<OpeningBalanceScreen> {
     if (stock == null || !mounted) return;
     final qty = TextEditingController();
     final modal = TextEditingController(
-      text: formatRupiahPlain(stock.hargaModalCents),
+      text: formatRupiahInput(stock.hargaModalCents),
     );
     final ok = await showDialog<bool>(
       context: context,
@@ -267,7 +267,7 @@ class _OpeningBalanceScreenState extends State<OpeningBalanceScreen> {
   }) async {
     final sisa = ((row['nominal_cents'] as num?)?.toInt() ?? 0) -
         ((row['terbayar_cents'] as num?)?.toInt() ?? 0);
-    final nominal = TextEditingController(text: formatRupiahPlain(sisa));
+    final nominal = TextEditingController(text: formatRupiahInput(sisa));
     var metode = 'CASH';
     final ok = await showDialog<bool>(
       context: context,

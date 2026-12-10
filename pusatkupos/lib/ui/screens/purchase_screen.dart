@@ -234,7 +234,17 @@ class _PurchaseDebtTabState extends State<PurchaseDebtTab> {
     final note = catatan.text;
     nominal.dispose();
     catatan.dispose();
-    if (ok != true || amount == null || amount <= 0) return;
+    if (ok != true) return;
+    if (amount == null || amount <= 0) {
+      if (mounted) {
+        showSnack(
+          context,
+          'Jumlah bayar tidak terbaca. Isi angka lebih dari 0.',
+          error: true,
+        );
+      }
+      return;
+    }
     try {
       await PurchaseService.instance.addPayment(
         input: PurchasePaymentInput(
@@ -293,7 +303,7 @@ class _PurchaseDebtTabState extends State<PurchaseDebtTab> {
                           Expanded(
                             child: Text(
                               '${item['nama_snapshot']} · sisa '
-                              '${formatQuantity((item['jumlah_milli'] as num).toInt() - (item['qty_retur_milli'] as num).toInt(), 0)}',
+                              '${formatQuantity((item['jumlah_milli'] as num).toInt() - (item['qty_retur_milli'] as num).toInt(), 3)}',
                             ),
                           ),
                           SizedBox(
@@ -353,8 +363,10 @@ class _PurchaseDebtTabState extends State<PurchaseDebtTab> {
     );
     final lines = <PurchaseReturnLineInput>[];
     for (final item in items) {
+      // Barang pecahan (oli per liter) boleh diretur sebagian.
       final qty = parseQuantityToMilli(
         controllers[item['id'] as int]?.text ?? '',
+        desimal: 3,
       );
       if (qty != null && qty > 0) {
         lines.add(
@@ -972,10 +984,22 @@ class _PurchaseFormDialogState extends State<_PurchaseFormDialog> {
       setState(() => _error = 'Tambahkan minimal satu barang.');
       return;
     }
-    final diskon = tryParseRupiahToCents(_diskon.text) ?? 0;
-    final ongkir = tryParseRupiahToCents(_ongkir.text) ?? 0;
-    final ppn = tryParseRupiahToCents(_ppn.text) ?? 0;
-    final bayarAwal = tryParseRupiahToCents(_bayarAwal.text) ?? 0;
+    // Kosong berarti 0, tetapi isian yang salah ketik harus ditolak, bukan
+    // diam-diam dianggap 0 (pembelian kredit bisa tercatat utang penuh).
+    int? uang(TextEditingController controller) => controller.text.trim().isEmpty
+        ? 0
+        : tryParseRupiahToCents(controller.text);
+    final diskon = uang(_diskon);
+    final ongkir = uang(_ongkir);
+    final ppn = uang(_ppn);
+    final bayarAwal = uang(_bayarAwal);
+    if (diskon == null || ongkir == null || ppn == null || bayarAwal == null) {
+      setState(
+        () => _error = 'Diskon, ongkir, PPN, atau dibayar sekarang tidak '
+            'terbaca. Isi angka, misalnya 150000 atau 150.000.',
+      );
+      return;
+    }
     Navigator.pop(
       context,
       _PurchaseFormResult(

@@ -27,6 +27,7 @@ import '../data/pajak_payment_service.dart';
 import '../data/purchase_service.dart';
 import '../data/stock_ledger.dart';
 import '../data/store_settings.dart';
+import '../data/pairing_service.dart';
 import '../data/secure_store.dart';
 import 'crypto.dart';
 import 'protocol.dart';
@@ -155,6 +156,18 @@ class SyncService {
     );
     await _saveStoreKeyRing(ring, storeId: storeId);
     return ring;
+  }
+
+  /// Kunci lain di cincin selain [active], untuk membuka data yang
+  /// dienkripsi sebelum rotasi kunci.
+  Future<List<List<int>>> _olderStoreKeys(List<int> active) async {
+    final ring = await storeKeyRing();
+    if (ring == null) return const [];
+    final activeId = b64e(active);
+    return [
+      for (final key in ring.keys.values)
+        if (b64e(key) != activeId) key,
+    ];
   }
 
   Future<StoreKeyRing> ensureStoreKeyRing({String? storeId}) async {
@@ -681,6 +694,7 @@ class SyncService {
       storeId: store,
       deviceId: relayId,
       activeDeviceIds: _activeWriterIds(devices, exclude: relayId),
+      olderKeys: await _olderStoreKeys(storeKey),
     );
     if (result['applied'] != true) {
       return {
@@ -2825,7 +2839,13 @@ class SyncService {
     if (!valid) {
       throw StateError('Tanda tangan izin karyawan tidak valid.');
     }
-    await AccountService.instance.applyRemotePermissions(account);
+    if ('${payload['account_sync_id'] ?? ''}' != '${account['sync_id'] ?? ''}') {
+      throw StateError('Izin bertanda tangan bukan untuk akun ini.');
+    }
+    // Hanya isi yang ditandatangani pemilik yang dipasang.
+    await AccountService.instance.applyRemotePermissions(
+      applySignedAccess(account, payload),
+    );
   }
 
   Future<Map<String, Object?>>? _inflight;
@@ -3042,6 +3062,7 @@ class SyncService {
             storeId: store,
             deviceId: deviceId,
             activeDeviceIds: _activeWriterIds(deviceRows, exclude: deviceId),
+            olderKeys: await _olderStoreKeys(storeKey),
           );
           AppLog.instance.event(
             LogCategory.sync,
@@ -3192,7 +3213,10 @@ class SyncService {
     final ackSeq = blockedSeq != null
         ? (blockedSeq > 0 ? blockedSeq - 1 : cursor)
         : pageCursor;
-    if (ackSeq > 0) {
+    // Cursor tidak boleh mundur: "Coba lagi" pada amplop tertahan yang lama
+    // bisa menghasilkan ackSeq di bawah cursor, dan relay yang sudah
+    // memangkas riwayat tidak bisa mengirim ulang urutan itu.
+    if (ackSeq > 0 && ackSeq > cursor) {
       next = ackSeq;
       await client.ack(storeId: store, lastSeq: next);
       await _setCursor(store, deviceId, next);
@@ -4573,37 +4597,18 @@ class SyncService {
       final localWall = (stock.first['sync_hlc_wall'] as num?)?.toInt() ?? 0;
       final localCounter =
           (stock.first['sync_hlc_counter'] as num?)?.toInt() ?? 0;
-      final isNewer = wall > localWall ||
-          (wall == localWall && counter > localCounter);
-      // Opname adalah nilai absolut: hanya berlaku bila HLC-nya lebih baru.
-      // Pergerakan delta tetap dijumlahkan karena perubahan bersifat aditif.
-      final applyQuantity = absoluteMilli == null || isNewer;
-      final nextMilli = absoluteMilli ?? before.jumlahMilli + qtyMilli;
+      // Di perangkat asal opname dicatat sebagai delta (fisik - basis),
+      // jadi penerima juga menjumlahkan deltanya. Memakai nilai absolut
+      // (atau membuangnya karena HLC lokal lebih baru) membuat stok antar
+      // perangkat berbeda permanen. Nilai absolut tetap tersimpan di
+      // movement sebagai keterangan.
+      final nextMilli = before.jumlahMilli + qtyMilli;
       final stockHlcWall = wall > localWall ? wall : localWall;
       final stockHlcCounter = wall > localWall
           ? counter
           : (wall == localWall && counter > localCounter
               ? counter
               : localCounter);
-      if (!applyQuantity) {
-        await _recordConflict(
-          txn,
-          entity: 'stock',
-          entityId: stockSync,
-          reason: 'versi_lokal_lebih_baru',
-          detail: {
-            'envelope_id': envelopeId,
-            'movement_sync_id': syncId,
-            'opname_absolut_milli': absoluteMilli,
-            'hlc_wall': wall,
-            'hlc_counter': counter,
-            'lokal_hlc_wall': localWall,
-            'lokal_hlc_counter': localCounter,
-            'error': '',
-          },
-        );
-        return;
-      }
       // Movement hanya dicatat setelah keputusan menerapkan kuantitas, agar
       // ledger tidak memuat baris dengan saldo sesudah yang tidak pernah
       // diterapkan.

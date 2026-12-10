@@ -403,6 +403,9 @@ class AccountService {
     Future<void> Function(DatabaseExecutor txn, String syncId)? enqueue,
   }) async {
     _requireOwner(actor);
+    if (nama.trim().isEmpty) {
+      throw ArgumentError('Nama karyawan wajib diisi.');
+    }
     final before = await _accountById(id);
     if (before == null) throw StateError('Akun tidak ditemukan.');
     await _requireKnownRole(role);

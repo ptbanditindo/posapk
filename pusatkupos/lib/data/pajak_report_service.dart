@@ -176,11 +176,18 @@ class PajakReportService {
         COALESCE(SUM(dpp), 0) AS dpp,
         COALESCE(SUM(pajak), 0) AS pajak,
         COALESCE(SUM(pajak_diserap), 0) AS diserap
-      FROM sale_returns
-      WHERE created_at BETWEEN ? AND ? AND status = 'AKTIF'
-        AND deleted_at IS NULL
+      FROM (
+        SELECT dpp, pajak, pajak_diserap FROM sale_returns
+        WHERE created_at BETWEEN ? AND ? AND status = 'AKTIF'
+          AND deleted_at IS NULL
+        UNION ALL
+        -- Retur atas nota yang sudah diarsip juga mengurangi PPN keluaran.
+        SELECT dpp, pajak, pajak_diserap FROM archive_returns
+        WHERE created_at BETWEEN ? AND ? AND status = 'AKTIF'
+          AND deleted_at IS NULL
+      )
       ''',
-      [startIso, endIso],
+      [startIso, endIso, startIso, endIso],
     );
     final returRow = retur.first;
 

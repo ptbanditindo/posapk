@@ -456,6 +456,7 @@ class FollowupService {
       activeByKey,
       settings,
       moment,
+      archivedByKey: archivedByKey,
     );
     final db = AppDatabase.instance.db;
     await db.transaction((txn) async {
@@ -1024,9 +1025,27 @@ class FollowupService {
     Map<int, List<_IntervalRow>> intervals,
     Map<String, Map<String, Object?>> activeByKey,
     FollowupSettings settings,
-    DateTime moment,
-  ) {
+    DateTime moment, {
+    Map<String, List<Map<String, Object?>>> archivedByKey = const {},
+  }) {
     final today = startOfDay(moment);
+    // Item yang diarsip otomatis saat menunggu tahap berikutnya tetap
+    // membawa tahapnya. Tanpa ini, pengingat hari ke-30 yang sudah
+    // ditindaklanjuti muncul lagi sebagai terlambat.
+    int carriedStage(String key, int recordId, Set<String> jenis) {
+      var best = 0;
+      for (final row in archivedByKey[key] ?? const <Map<String, Object?>>[]) {
+        if ((row['alasan_arsip'] as String? ?? '') != autoArchiveReason) {
+          continue;
+        }
+        if (row['service_record_id'] != recordId) continue;
+        if (!jenis.contains(row['jenis'])) continue;
+        final stage = row['stage'] as int? ?? 0;
+        if (stage > best) best = stage;
+      }
+      return best;
+    }
+
     final sources = <String, _Source>{};
     final byUnit = <int, List<_ServiceRecordSource>>{};
     for (final record in records) {
@@ -1062,10 +1081,14 @@ class FollowupService {
       final key = 'unit:$unitId';
       final existing = activeByKey[key];
       final existingJenis = existing?['jenis'] as String?;
-      final stage =
+      final activeStage =
           existing != null && {'prospek', 'garansi'}.contains(existingJenis)
               ? existing['stage'] as int? ?? 0
               : 0;
+      final archivedStage =
+          carriedStage(key, latest.id, const {'prospek', 'garansi'});
+      final stage =
+          archivedStage > activeStage ? archivedStage : activeStage;
 
       if (latest.unitDitinggal && latest.diambilAt == null) {
         add(key, 'unit_selesai', latest, today, referenceDate: latest.referenceDay);
@@ -1083,57 +1106,59 @@ class FollowupService {
           settings.prospekHari2,
           settings.prospekHari3,
         ];
-        if (warranty != null) {
+        // Garansi yang sudah lewat masa arsipnya tidak lagi menghalangi
+        // prospek biasa (60/90 hari).
+        final warrantyActive = warranty != null &&
+            !today.isAfter(
+              startOfDay(warranty.garansiSampai!)
+                  .add(Duration(days: settings.garansiArsipHari)),
+            );
+        if (warrantyActive) {
           final expiry =
               startOfDay(warranty.garansiSampai!);
           final h7 = expiry.subtract(
             Duration(days: settings.garansiAkanHabisHari),
           );
-          final archiveAfter = expiry.add(
-            Duration(days: settings.garansiArsipHari),
-          );
-          if (!today.isAfter(archiveAfter)) {
-            if (!today.isBefore(h7)) {
-              var due = today.isBefore(expiry) ? h7 : expiry;
-              var nextStage = stage;
-              if (today.isBefore(expiry)) {
-                if (nextStage < 1) nextStage = 1;
-              } else {
-                if (nextStage < 2) nextStage = 2;
-              }
-              final followed = existing?['followup_terakhir'] != null &&
-                  !startOfDay(localTime(existing!['followup_terakhir']))
-                      .isBefore(h7);
-              final promised = existing?['status'] == 'AKAN_DATANG' &&
-                  existing?['tanggal_service'] != null &&
-                  !startOfDay(localTime(existing!['tanggal_service']))
-                      .isAfter(expiry);
-              if (today.isAfter(expiry) && (followed || promised)) {
-                due = expiry;
-              }
+          if (!today.isBefore(h7)) {
+            var due = today.isBefore(expiry) ? h7 : expiry;
+            var nextStage = stage;
+            if (today.isBefore(expiry)) {
+              if (nextStage < 1) nextStage = 1;
+            } else {
+              if (nextStage < 2) nextStage = 2;
+            }
+            final followed = existing?['followup_terakhir'] != null &&
+                !startOfDay(localTime(existing!['followup_terakhir']))
+                    .isBefore(h7);
+            final promised = existing?['status'] == 'AKAN_DATANG' &&
+                existing?['tanggal_service'] != null &&
+                !startOfDay(localTime(existing!['tanggal_service']))
+                    .isAfter(expiry);
+            if (today.isAfter(expiry) && (followed || promised)) {
+              due = expiry;
+            }
+            add(
+              key,
+              'garansi',
+              warranty,
+              due,
+              stage: nextStage,
+              referenceDate: warranty.referenceDay,
+            );
+          } else if (stage < milestones.length) {
+            final due = addDays(
+              latest.referenceDay,
+              milestones[stage],
+            );
+            if (!due.isAfter(today)) {
               add(
                 key,
-                'garansi',
-                warranty,
+                'prospek',
+                latest,
                 due,
-                stage: nextStage,
-                referenceDate: warranty.referenceDay,
+                stage: stage,
+                referenceDate: latest.referenceDay,
               );
-            } else if (stage < milestones.length) {
-              final due = addDays(
-                latest.referenceDay,
-                milestones[stage],
-              );
-              if (!due.isAfter(today)) {
-                add(
-                  key,
-                  'prospek',
-                  latest,
-                  due,
-                  stage: stage,
-                  referenceDate: latest.referenceDay,
-                );
-              }
             }
           }
         } else if (stage < milestones.length) {
@@ -1163,11 +1188,16 @@ class FollowupService {
           if (seen.contains(shortKey)) continue;
           seen.add(shortKey);
           final existingServis = activeByKey[shortKey];
-          final servisStage =
+          final activeServisStage =
               existingServis != null &&
                   existingServis['service_record_id'] == record.id
               ? existingServis['stage'] as int? ?? 0
               : 0;
+          final archivedServisStage =
+              carriedStage(shortKey, record.id, const {'servis_berkala'});
+          final servisStage = archivedServisStage > activeServisStage
+              ? archivedServisStage
+              : activeServisStage;
           final due = addMonths(
             serviceDay,
             row.intervalBulan * (servisStage + 1),

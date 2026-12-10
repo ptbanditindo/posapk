@@ -1811,6 +1811,15 @@ ON CONFLICT (round_id, device_id) DO UPDATE SET
     final device = await _deviceAuth(request);
     if (device == null) return _error(401, 'Token perangkat tidak valid.');
     if (!_licenseActive(device)) return _licenseExpired(device);
+    // Jenis perangkat dicek sebelum body dibaca: body snapshot bisa ratusan
+    // MB, dan perangkat karyawan tidak boleh membuat server membacanya.
+    if ('${device['kind']}' != 'owner') {
+      return _error(
+        403,
+        'Hanya perangkat owner yang dapat mengunggah cadangan toko.',
+        code: 'owner_device_required',
+      );
+    }
     final body = await _body(
       request,
       maxBytes: config.storageLimitBytes + _bodyOverheadBytes,
@@ -1818,13 +1827,6 @@ ON CONFLICT (round_id, device_id) DO UPDATE SET
     final store = '${body['store_id'] ?? ''}';
     if (!stringList(device['store_ids']).contains(store)) {
       return _error(403, 'Perangkat tidak terdaftar pada toko $store.');
-    }
-    if ('${device['kind']}' != 'owner') {
-      return _error(
-        403,
-        'Hanya perangkat owner yang dapat mengunggah cadangan toko.',
-        code: 'owner_device_required',
-      );
     }
     final roundId = '${body['round_id'] ?? ''}';
     final round = roundId.isEmpty
@@ -2255,6 +2257,9 @@ SELECT DISTINCT d.doc_id, d.doc_type, d.no_nota, d.tanggal,
       return _error(403, 'Perangkat tidak terdaftar pada toko $store.');
     }
     final since = query['since'] ?? '';
+    if (since.isNotEmpty && DateTime.tryParse(since) == null) {
+      return _error(400, 'Parameter since harus tanggal ISO-8601.');
+    }
     final limit = (int.tryParse(query['limit'] ?? '') ?? 100).clamp(1, 500);
     final offset = (int.tryParse(query['offset'] ?? '') ?? 0).clamp(0, 1 << 30);
     final rows = await db.query(
@@ -2372,7 +2377,15 @@ ORDER BY received_at, doc_id LIMIT @limit OFFSET @offset
     }
     final deviceId = _id('dev');
     final token = _token();
-    await db.tx((tx) async {
+    // Kode ditandai terpakai lebih dulu dengan syarat belum pernah diklaim.
+    // Dua klaim bersamaan: hanya satu yang mengubah baris, yang lain ditolak.
+    final claimed = await db.tx((tx) async {
+      final updated = await tx.execute(
+        'UPDATE invites SET claimed_at = now(), claimed_device_id = @device '
+        'WHERE code = @code AND claimed_at IS NULL',
+        {'device': deviceId, 'code': code},
+      );
+      if (updated != 1) return false;
       await tx.execute(
         '''
 INSERT INTO devices (id, owner_id, nama, kind, employee_account_id, public_key,
@@ -2392,11 +2405,9 @@ VALUES (@id, @owner, @nama, 'employee', @account, @public, @encrypt,
           'hash': _hash(token),
         },
       );
-      await tx.execute(
-        'UPDATE invites SET claimed_at = now(), claimed_device_id = @device WHERE code = @code',
-        {'device': deviceId, 'code': code},
-      );
+      return true;
     });
+    if (!claimed) return _error(409, 'Kode undangan sudah dipakai.');
     await _logDeviceEvent(
       ownerId,
       deviceId,
@@ -2493,7 +2504,10 @@ VALUES (@id, @owner, @nama, 'employee', @account, @public, @encrypt,
         salt,
         (account['password_iterations'] as num?)?.toInt() ?? 600000,
       );
-      return derived.replaceAll('=', '') == hash.replaceAll('=', '');
+      return _constantTimeEquals(
+        derived.replaceAll('=', ''),
+        hash.replaceAll('=', ''),
+      );
     } catch (_) {
       return false;
     }
@@ -2560,10 +2574,20 @@ VALUES (@id, @owner, @nama, 'employee', @account, @public, @encrypt,
             'SELECT * FROM accounts WHERE owner_id = @owner AND username = @username',
             {'owner': ownerId, 'username': username},
           );
+    // Akun yang tidak ada tetap menjalankan PBKDF2 dengan beban yang sama,
+    // supaya lama respons tidak membocorkan pasangan owner/username yang sah.
+    final passwordOk = account == null
+        ? await _verifyPassword(password, const {
+            'password_hash': 'x',
+            'password_salt': 'AAAAAAAAAAAAAAAAAAAAAA',
+            'password_iterations': 600000,
+          }) &&
+            false
+        : await _verifyPassword(password, account);
     if (owner == null ||
         account == null ||
         account['aktif'] != true ||
-        !await _verifyPassword(password, account)) {
+        !passwordOk) {
       return _error(
         401,
         'ID owner, nama pengguna, atau password salah.',
@@ -2818,6 +2842,17 @@ WHERE owner_id = @owner AND sync_id = @sync
       'SELECT * FROM accounts WHERE owner_id = @owner AND sync_id = @sync',
       {'owner': ownerId, 'sync': syncId},
     );
+    // HP pemilik dengan data basi tidak boleh mengembalikan izin yang sudah
+    // dicabut atau mengaktifkan lagi akun yang sudah dimatikan.
+    final storedVersion =
+        (existing?['permission_version'] as num?)?.toInt() ?? 0;
+    if (version < storedVersion) {
+      return _error(
+        409,
+        'Versi izin akun lebih lama daripada yang tersimpan di server.',
+        code: 'permission_version_stale',
+      );
+    }
     final hash = '${body['password_hash'] ?? ''}';
     final salt = '${body['password_salt'] ?? ''}';
     final iterations =
@@ -2856,7 +2891,11 @@ WHERE owner_id = @owner AND sync_id = @sync
       'hash': resolvedHash,
       'salt': resolvedSalt,
       'iterations': iterations,
-      'aktif': body['aktif'] != false,
+      // Status aktif ikut ditandatangani pemilik; body hanya cadangan untuk
+      // aplikasi versi lama.
+      'aktif': payload.containsKey('aktif')
+          ? payload['aktif'] != false
+          : body['aktif'] != false,
       'must_change': hashChanged ||
           (existing?['must_change_password'] == true),
       'version': version,

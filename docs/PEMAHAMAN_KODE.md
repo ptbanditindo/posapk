@@ -76,3 +76,104 @@ Ke-13 temuan di atas sudah diperbaiki:
 
 Tes baru: `pusatkupos/test/e2e/perbaikan_temuan_test.dart` dan satu tes
 layar estimasi di `pusatkupos/test/e2e/kasir_ui_flow_test.dart`.
+
+## Verifikasi tahap kedua (10 Desember 2026)
+
+Sisa dugaan di semua catatan sudah dicek satu per satu oleh 9 pemeriksa
+terhadap kode terbaru. Laporan lengkap per bagian ada di
+[pemahaman/verifikasi/](pemahaman/verifikasi/).
+
+| Bagian | Terbukti | Salah | Sudah diperbaiki | Tidak pasti |
+|---|---|---|---|---|
+| 01 Database inti | 5 | 9 | 1 | 3 |
+| 02 Sinkronisasi | 13 | 6 | 2 | 1 |
+| 03 Transaksi, stok | 15 | 4 | 1 | 0 |
+| 04 Order, cadangan, toko | 16 | 2 | 1 | 0 |
+| 05 Akun, keamanan, printer | 25 | 7 | 0 | 3 |
+| 06 Layar kasir utama | 28 | 4 | 2 | 2 |
+| 07 Layar operasional | 37 | 2 | 2 | 0 |
+| 08 Layar lain | 34 | 7 | 2 | 0 |
+| 09 Relay | 20 | 6 | 2 | 1 |
+
+Sebagian besar yang terbukti berdampak Rendah (teks, tombol tanpa
+pengaman ketuk ganda, layar tanpa pesan error). Semua yang Sedang ke atas
+sudah diperbaiki, kecuali yang tercatat di bagian "Belum diperbaiki".
+
+### Sudah diperbaiki
+
+Kasir dan layar:
+- Pelanggan nota sebelumnya tidak lagi terbawa ke nota berikutnya.
+- Isian uang yang diisi otomatis tidak lagi membuang sen (pelunasan, koreksi,
+  harga stok, limit kredit, gaji, saldo awal, PPN).
+- Dialog pelunasan menampilkan pesan error.
+- Diskon di atas margin meminta PIN persetujuan, bukan pesan merah.
+- Batal persetujuan estimasi tidak mengosongkan keranjang.
+- Ganti PIN hanya menerima angka, maksimal 12, dan tombol Batal tidak memunculkan error.
+- Gabung pelanggan: tujuan wajib dipilih, dengan konfirmasi kedua.
+- Pembelian: isian diskon, ongkir, PPN, dan bayar yang salah ketik ditolak.
+  Retur pembelian bisa pecahan.
+- Gaji hanya dibayar ke karyawan yang sedang tampil.
+- Layar Karyawan tidak error bila ada nama kosong.
+- Printer utama baru menggantikan yang lama.
+- Pemulihan saat start memeriksa berkas dan password cadangan sebelum
+  database lama dikarantina.
+- Onboarding: mundur dari pembuatan PIN tidak menagih kode pemulihan.
+- Pengaturan toko, garansi, dan modul karyawan hanya bisa diubah pemilik.
+- Akun Premium:
+  - reset password dikirim ke server;
+  - password akun baru minimal 8 karakter;
+  - token perangkat bisa disalin;
+  - mencabut perangkat meminta konfirmasi;
+  - kegagalan kirim akun ke server diberitahukan.
+- Revisi estimasi: jumlah jasa wajib bulat, dan diskon yang salah ketik ditolak.
+
+Data, stok, sinkron:
+- Komisi dihitung ulang hanya dari retur aktif, dan komisi jasa nominal tetap
+  berlaku untuk jasa gratis.
+- Akses karyawan yang ditolak di toko baru langsung mengunci sesi.
+- Reset perangkat membersihkan daftar toko yang berkasnya sudah dihapus.
+- Retur yang tiba sudah VOID tidak lagi menambah stok.
+- Modal rata-rata tidak melonjak setelah stok minus.
+- Batal/retur pembelian mengeluarkan stok dengan harga beli aslinya.
+- Sisa utang pembelian memperhitungkan refund yang sudah diterima.
+- Pembatalan saldo awal dari HP lain ikut membatalkan utang/piutang awal.
+- PPN retur mengikuti koreksi nota. Rekap PPN ikut mengurangkan retur arsip.
+- Retur nota arsip memakai nilai koreksi terakhir.
+- Pengaturan toko dibaca dari toko yang benar.
+- Pengingat follow-up membawa tahapnya setelah diarsip otomatis, dan prospek
+  tetap muncul setelah masa garansi lewat.
+- Pemulihan multi-toko:
+  - memeriksa antrean di semua toko;
+  - mempertahankan toko yang tidak ada di arsip;
+  - menjaga nomor urut sinkron.
+- Cursor sinkron tidak bisa mundur.
+- Empat alasan konflik permanen tidak lagi dicoba ulang sampai jadi dead-letter.
+- Snapshot dan escrow mendukung kunci lama setelah rotasi.
+- Opname dari HP lain diterapkan sebagai selisih.
+- Pengumuman nomor nota tidak membuat nota kosong.
+
+Keamanan dan relay:
+- Akses karyawan dipasang dari payload bertanda tangan pemilik, termasuk
+  status aktif. Relay menolak versi izin yang lebih lama.
+- Klaim kode undangan atomik.
+- Perangkat karyawan ditolak sebelum body snapshot dibaca.
+- Login: akun yang tidak ada tetap menjalankan PBKDF2 (tidak bocor lewat
+  waktu), dan perbandingan hash konstan.
+- Relay berhenti rapi saat SIGTERM. Parameter `since` yang salah
+  mendapat 400.
+
+Tes baru:
+- `pusatkupos/test/e2e/perbaikan_temuan_test.dart`: 12 tes.
+- `relay/tool/e2e_test.dart`: klaim undangan bersamaan.
+
+### Belum diperbaiki
+
+- 03 B3 (opname tertahan menghitung ganda penjualan HP lain) dan 02 B9 (harga
+  barang kalah oleh HLC penjualan) butuh kolom baru. Aplikasi belum punya
+  mekanisme migrasi skema (masih v1), jadi ditunda sampai migrasi dibuat.
+- 02 `void_menang` di HP ketiga: void menunggu pembatalan retur dari HP asal,
+  dan bisa jadi dead-letter bila HP asal offline lebih dari ±4 jam.
+- 02 B7 (`VACUUM INTO` pada SQLCipher) perlu diuji di HP Android sungguhan.
+- Temuan Rendah lainnya ada di laporan per bagian. Kebanyakan berupa tombol
+  tanpa pengaman ketuk ganda, layar tanpa pesan error saat gagal memuat,
+  dan teks teknis.

@@ -274,10 +274,14 @@ class AppDatabase {
 
     final deleted = <String>{path};
     if (!kIsWeb) {
+      var registryOpen = false;
+      StoreRecord? keep;
       try {
         for (final store in await StoreRegistry.instance.stores()) {
           deleted.add(store.databasePath);
+          if (store.databasePath == path) keep = store;
         }
+        registryOpen = true;
       } catch (_) {
         // Registry belum dibuka atau rusak; database aktif tetap dihapus.
       }
@@ -285,6 +289,23 @@ class AppDatabase {
         await backup_platform.deleteDatabaseFiles(target);
       }
       await backup_platform.deleteViewerDatabases(p.dirname(path));
+      // Toko yang berkasnya sudah dihapus tidak boleh tetap terdaftar:
+      // daftar toko, kuota, dan pengecekan nama akan menghitung toko hantu.
+      if (registryOpen) {
+        final storeId = activeStore ?? _mainStoreId ?? 'utama';
+        await StoreRegistry.instance.replaceAll(
+          [
+            keep ??
+                StoreRecord(
+                  storeId: storeId,
+                  databaseId: storeId,
+                  nama: 'Toko utama',
+                  databasePath: path,
+                ),
+          ],
+          activeStoreId: keep?.storeId ?? storeId,
+        );
+      }
     }
 
     _path = path;
@@ -3329,18 +3350,23 @@ class AppDatabase {
         COALESCE((SELECT SUM(COALESCE(ri.jumlah_milli, ri.jumlah * 1000))
           FROM sale_return_items ri
           JOIN sale_returns sr ON sr.id = ri.return_id
-          WHERE sr.deleted_at IS NULL AND ri.line_type = 'jasa'
+          WHERE sr.deleted_at IS NULL AND sr.status = 'AKTIF'
+            AND ri.line_type = 'jasa'
             AND ri.line_sync_id = j.sync_id), 0) AS returned_milli
       FROM service_jobs j WHERE j.service_record_id = ?
       ''',
       [recordId],
     );
     var netJasa = 0;
+    // Sama seperti saat nota dibuat: komisi jasa NOMINAL berlaku selama
+    // masih ada jasa, walau jasanya gratis.
+    var hasJob = false;
     for (final row in jobRows) {
       final qtyMilli = ((row['jumlah'] as num?)?.toInt() ?? 0) * 1000;
       final sisaMilli =
           qtyMilli - ((row['returned_milli'] as num?)?.toInt() ?? 0);
       if (qtyMilli <= 0 || sisaMilli <= 0) continue;
+      hasJob = true;
       final lineTotal = scaleDpp(
         ((row['subtotal'] as num?)?.toInt() ?? 0) -
             ((row['diskon_alokasi'] as num?)?.toInt() ?? 0),
@@ -3357,7 +3383,8 @@ class AppDatabase {
         COALESCE((SELECT SUM(COALESCE(ri.jumlah_milli, ri.jumlah * 1000))
           FROM sale_return_items ri
           JOIN sale_returns sr ON sr.id = ri.return_id
-          WHERE sr.deleted_at IS NULL AND ri.line_type = 'part'
+          WHERE sr.deleted_at IS NULL AND sr.status = 'AKTIF'
+            AND ri.line_type = 'part'
             AND ri.line_sync_id = p.sync_id), 0) AS returned_milli
       FROM service_parts p WHERE p.service_record_id = ?
       ''',
@@ -3445,7 +3472,7 @@ class AppDatabase {
       final shareJasa = _splitShare(netJasa, index, count);
       final shareMargin = _splitShare(netMargin, index, count);
       final nominal = mode == 'NOMINAL'
-          ? (hasPart ? barangNilai : 0) + (netJasa > 0 ? jasaNilai : 0)
+          ? (hasPart ? barangNilai : 0) + (hasJob ? jasaNilai : 0)
           : (shareJasa * jasaNilai) ~/ 100 + (shareMargin * barangNilai) ~/ 100;
       if (nominal == ((commission['nominal'] as num?)?.toInt() ?? 0)) {
         continue;

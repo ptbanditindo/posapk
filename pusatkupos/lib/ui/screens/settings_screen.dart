@@ -177,10 +177,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
+  /// Izin `lihat_pengaturan` hanya untuk melihat. Perubahan identitas toko,
+  /// garansi, dan tampilan struk tetap hak pemilik.
+  bool _ownerOnly() {
+    if (AppState.instance.isOwner) return true;
+    showSnack(
+      context,
+      'Hanya pemilik yang boleh mengubah pengaturan ini.',
+      error: true,
+    );
+    return false;
+  }
+
   Future<void> _saveGaransi() async {
-    final bulan = int.tryParse(_garansiBulan.text.trim()) ?? 1;
-    if (bulan < 1) {
-      showSnack(context, 'Durasi garansi minimal 1 bulan.', error: true);
+    if (!_ownerOnly()) return;
+    final bulan = int.tryParse(_garansiBulan.text.trim());
+    if (bulan == null || bulan < 1) {
+      showSnack(
+        context,
+        'Durasi garansi harus angka, minimal 1 bulan.',
+        error: true,
+      );
       return;
     }
     await AppDatabase.instance
@@ -204,6 +221,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveStore() async {
+    if (!_ownerOnly()) return;
     await AppState.instance.saveStoreInfo(_nama.text, _alamat.text);
     if (!mounted) return;
     showSnack(context, 'Identitas toko disimpan.');
@@ -512,6 +530,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: oldPin,
                   obscureText: true,
                   keyboardType: TextInputType.number,
+                  // Layar kunci hanya menerima 6-12 angka.
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 12,
                   decoration: const InputDecoration(
                     labelText: 'PIN lama',
                     helperText: 'PIN yang sekarang dipakai.',
@@ -522,6 +543,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: newPin,
                   obscureText: true,
                   keyboardType: TextInputType.number,
+                  // Layar kunci hanya menerima 6-12 angka.
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 12,
                   decoration: const InputDecoration(
                     labelText: 'PIN baru',
                     helperText: 'Minimal 6 angka. Jangan pakai tanggal lahir.',
@@ -532,6 +556,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: confirm,
                   obscureText: true,
                   keyboardType: TextInputType.number,
+                  // Layar kunci hanya menerima 6-12 angka.
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 12,
                   decoration: InputDecoration(
                     labelText: 'Ulangi PIN baru',
                     errorText: error,
@@ -541,7 +568,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(context, false),
+                onPressed: () => Navigator.pop(context),
                 child: const Text('Batal'),
               ),
               FilledButton(
@@ -558,10 +585,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     );
                     return;
                   }
-                  final changed = await PinService.instance.change(
-                    oldPin: oldPin.text.trim(),
-                    newPin: newPin.text.trim(),
-                  );
+                  bool changed;
+                  try {
+                    changed = await PinService.instance.change(
+                      oldPin: oldPin.text.trim(),
+                      newPin: newPin.text.trim(),
+                    );
+                  } catch (changeError) {
+                    setLocal(() => error = '$changeError');
+                    return;
+                  }
                   if (context.mounted) Navigator.pop(context, changed);
                 },
                 child: const Text('Simpan PIN baru'),
@@ -574,7 +607,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     oldPin.dispose();
     newPin.dispose();
     confirm.dispose();
-    if (!mounted) return;
+    if (!mounted || success == null) return;
     showSnack(
       context,
       success == true
@@ -825,6 +858,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: const Text('Tampilkan data karyawan'),
             value: _fiturKaryawan,
             onChanged: (value) async {
+              if (!_ownerOnly()) return;
               setState(() => _fiturKaryawan = value);
               await AppDatabase.instance
                   .setSetting('fitur.karyawan', value ? '1' : '0');

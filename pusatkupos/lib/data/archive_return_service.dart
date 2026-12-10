@@ -254,7 +254,11 @@ class ArchiveReturnService {
         }
       }
       final paid = _bundlePaid(document);
-      final adjustedTotal = (record['total_servis'] as num?)?.toInt() ?? total;
+      // Nota yang dikoreksi sebelum diarsip: tagihan efektif adalah nilai
+      // koreksi terakhir, sama seperti retur pada nota aktif.
+      final adjustedTotal = _bundleAdjustedTotal(document) ??
+          (record['total_servis'] as num?)?.toInt() ??
+          total;
       final returnedSejakPurge =
           (await _previousReturns(txn, refDocId)).ditagih + total;
       final owedAfter = adjustedTotal - returnedSejakPurge;
@@ -403,6 +407,25 @@ class ArchiveReturnService {
       pajak: (row['pajak'] as num?)?.toInt() ?? 0,
       ditagih: (row['total'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  int? _bundleAdjustedTotal(Map<String, Object?> document) {
+    Map? latest;
+    int key(Map row, String field) => (row[field] as num?)?.toInt() ?? 0;
+    for (final raw in (document['adjustments'] as List? ?? const [])) {
+      if (raw is! Map || raw['deleted_at'] != null) continue;
+      if (latest == null) {
+        latest = raw;
+        continue;
+      }
+      final newer = key(raw, 'sync_hlc_wall') != key(latest, 'sync_hlc_wall')
+          ? key(raw, 'sync_hlc_wall') > key(latest, 'sync_hlc_wall')
+          : key(raw, 'sync_hlc_counter') != key(latest, 'sync_hlc_counter')
+              ? key(raw, 'sync_hlc_counter') > key(latest, 'sync_hlc_counter')
+              : key(raw, 'id') > key(latest, 'id');
+      if (newer) latest = raw;
+    }
+    return latest == null ? null : (latest['nilai_baru'] as num?)?.toInt();
   }
 
   int _bundlePaid(Map<String, Object?> document) {

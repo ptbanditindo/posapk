@@ -712,6 +712,16 @@ class OpeningBalanceService {
       where: 'id = ?',
       whereArgs: [opening['id']],
     );
+    // Sama dengan pembatalan lokal: utang/piutang awal ikut batal agar
+    // tidak bisa dibayar dari kas di perangkat ini.
+    for (final table in ['opening_payables', 'opening_receivables']) {
+      await txn.update(
+        table,
+        {'status': 'VOID', 'updated_at': nowIso()},
+        where: "opening_sync_id = ? AND status <> 'VOID'",
+        whereArgs: ['${opening['sync_id']}'],
+      );
+    }
   }
 
   /// Daftar utang awal yang masih memiliki sisa, urut jatuh tempo.

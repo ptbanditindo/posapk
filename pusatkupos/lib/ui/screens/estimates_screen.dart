@@ -259,8 +259,8 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
               : 'Revisi ${created.nomorEstimasi} v${created.versi} disimpan.',
         );
         return;
-      } on StateError catch (error) {
-        final needsApproval = error.message.contains('persetujuan');
+      } catch (error) {
+        final needsApproval = isApprovalRequired(error);
         if (asked || !needsApproval) {
           if (mounted) showSnack(context, '$error', error: true);
           return;
@@ -273,9 +273,6 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
         } else {
           ownerPin = secret;
         }
-      } catch (error) {
-        if (mounted) showSnack(context, '$error', error: true);
-        return;
       }
     }
   }
@@ -335,8 +332,8 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
         );
         await showReceiptPreview(context, recordId, title: 'Nota konversi');
         return;
-      } on StateError catch (error) {
-        if (asked || !error.message.contains('persetujuan')) {
+      } catch (error) {
+        if (asked || !isApprovalRequired(error)) {
           if (mounted) showSnack(context, '$error', error: true);
           return;
         }
@@ -348,9 +345,6 @@ class _EstimatesScreenState extends State<EstimatesScreen> {
         } else {
           ownerPin = secret;
         }
-      } catch (error) {
-        if (mounted) showSnack(context, '$error', error: true);
-        return;
       }
     }
   }
@@ -957,6 +951,14 @@ class _RevisionDialogState extends State<_RevisionDialog> {
         setState(() => _error = 'Jumlah ${line.deskripsi} harus lebih dari 0.');
         return;
       }
+      // Jasa dihitung per pekerjaan utuh; pecahan akan terpotong saat
+      // estimasi dijadikan nota.
+      if (line.jenis != 'part' && qtyMilli % 1000 != 0) {
+        setState(
+          () => _error = 'Jumlah jasa ${line.deskripsi} harus bilangan bulat.',
+        );
+        return;
+      }
       items.add(
         EstimateItemInput(
           jenis: line.jenis,
@@ -972,8 +974,10 @@ class _RevisionDialogState extends State<_RevisionDialog> {
         ),
       );
     }
-    final diskon = tryParseRupiahToCents(_diskon.text) ?? 0;
-    if (diskon < 0 || diskon > _baseTotal) {
+    final diskon = _diskon.text.trim().isEmpty
+        ? 0
+        : tryParseRupiahToCents(_diskon.text);
+    if (diskon == null || diskon < 0 || diskon > _baseTotal) {
       setState(
         () => _error = 'Diskon harus berupa angka dan tidak melebihi total.',
       );

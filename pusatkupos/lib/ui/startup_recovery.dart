@@ -94,6 +94,20 @@ class _StartupRecoveryAppState extends State<StartupRecoveryApp> {
     if (securePin && !await _verifyOwnerPin()) return;
     if (!mounted) return;
     setState(() => _busy = true);
+    // Periksa arsip dan passphrase lebih dulu: database lama baru boleh
+    // dikarantina bila cadangan benar-benar bisa dibuka.
+    final archiveError = await BackupService.instance.checkArchive(
+      path,
+      passphrase: passphrase.isEmpty ? null : passphrase,
+    );
+    if (!mounted) return;
+    if (archiveError != null) {
+      setState(() {
+        _error = archiveError;
+        _busy = false;
+      });
+      return;
+    }
     // Restore membutuhkan database yang dapat dibuka untuk membaca pengaturan
     // lama. Database rusak dikarantina lebih dulu, bukan dihapus.
     final bootError = await StartupService.instance.boot(quarantine: true);

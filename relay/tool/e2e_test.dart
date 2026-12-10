@@ -590,6 +590,32 @@ Future<void> main() async {
   });
   _expect('undangan hanya sekali pakai', r.status, 409);
 
+  // Klaim bersamaan: dengan pool koneksi, dua permintaan bisa berjalan
+  // paralel. Hanya satu boleh berhasil.
+  r = await _request('POST', '/relay/manage/invites', token: dev1Token, body: {
+    'owner_id': _ownerId,
+    'account_sync_id': accountSync,
+    'store_id': 'utama',
+    'ttl_minutes': 10,
+  });
+  _expect('membuat undangan kedua 200', r.status, 200, r.code);
+  final raceCode = r.body?['code'] as String?;
+  final raceResults = await Future.wait([
+    for (var i = 0; i < 5; i++)
+      _request('POST', '/relay/invites/claim', body: {
+        'code': raceCode,
+        'public_key': _randomKey(),
+        'encryption_key': _randomKey(),
+        'nama': 'HP rebutan $i',
+      }),
+  ]);
+  final raceOk = raceResults.where((item) => item.status == 200).length;
+  _check(
+    'klaim undangan bersamaan hanya berhasil sekali',
+    raceOk == 1,
+    'berhasil $raceOk dari ${raceResults.length}',
+  );
+
   r = await _request('POST', '/relay/auth/employee', body: {
     'owner_id': _ownerId,
     'username': 'budi',

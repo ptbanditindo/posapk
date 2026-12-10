@@ -160,6 +160,7 @@ class OwnerApi {
       'permission_grants': grants,
       'store_ids': stores,
       'permissions_explicit': permissionsExplicit,
+      'aktif': aktif,
       'issued_at': nowIso(),
     };
     final signature = await signPayload(

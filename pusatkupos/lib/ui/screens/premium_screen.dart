@@ -193,10 +193,17 @@ class _PremiumScreenState extends State<PremiumScreen> {
         showSnack(context, '$count akun sudah dikirim ke server akun.');
       }
     } catch (error) {
-      if (!silent && mounted) {
-        showSnack(context, 'Akun gagal dikirim ke server. $error',
-            error: true);
-      }
+      if (!mounted) return;
+      // Walau diam, kegagalan tetap diberitahukan: tanpa ini karyawan
+      // masih bisa masuk dengan password atau izin lama di HP lain.
+      showSnack(
+        context,
+        silent
+            ? 'Perubahan tersimpan di HP ini, tetapi belum terkirim ke server '
+                'akun. Tekan "Kirim akun ke server" saat ada internet.'
+            : 'Akun gagal dikirim ke server. $error',
+        error: true,
+      );
     } finally {
       if (!silent && mounted) setState(() => _busy = false);
     }
@@ -480,7 +487,12 @@ class _PremiumScreenState extends State<PremiumScreen> {
         roleName: roleDisplayName,
       ),
     );
-    if (input == null) return;
+    if (input == null || !mounted) return;
+    if (input.password.length < 8) {
+      showSnack(context, 'Password awal minimal 8 huruf atau angka.',
+          error: true);
+      return;
+    }
     try {
       await AccountService.instance.createAccount(
         username: input.username,
@@ -654,11 +666,21 @@ class _PremiumScreenState extends State<PremiumScreen> {
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Token perangkat'),
-          content: Text(
+          content: SelectableText(
             '${result['nama']}\nID perangkat: ${result['id']}\n\n'
             'Token hanya tampil sekali. Salin sekarang:\n${result['token']}',
           ),
           actions: [
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(
+                  ClipboardData(text: '${result['token']}'),
+                );
+                if (context.mounted) showSnack(context, 'Token disalin.');
+              },
+              icon: const Icon(Icons.copy_outlined),
+              label: const Text('Salin token'),
+            ),
             FilledButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Tutup'),
@@ -1114,9 +1136,30 @@ class _PremiumScreenState extends State<PremiumScreen> {
                           trailing: device['revoked_at'] == null
                               ? TextButton(
                                   onPressed: () async {
-                                    await DeviceService.instance
-                                        .revokeDevice(device['id'] as String);
-                                    await _load();
+                                    final ok = await confirmAction(
+                                      context,
+                                      title: 'Cabut perangkat',
+                                      message:
+                                          'Cabut ${device['nama'] ?? 'perangkat ini'}? '
+                                          'Perangkat itu harus didaftarkan '
+                                          'ulang sebelum bisa dipakai lagi.',
+                                      confirmLabel: 'Cabut',
+                                    );
+                                    if (!ok) return;
+                                    try {
+                                      await DeviceService.instance.revokeDevice(
+                                        device['id'] as String,
+                                      );
+                                      await _load();
+                                    } catch (error) {
+                                      if (context.mounted) {
+                                        showSnack(
+                                          context,
+                                          'Perangkat gagal dicabut: $error',
+                                          error: true,
+                                        );
+                                      }
+                                    }
                                   },
                                   child: const Text('Cabut'),
                                 )
@@ -1524,6 +1567,8 @@ class _PremiumScreenState extends State<PremiumScreen> {
           actor: AppState.instance.requireOperator,
         );
         await _load();
+        // Password lama harus berhenti berlaku juga untuk login di HP lain.
+        await _pushAccountsToServer(silent: true);
         if (mounted) showSnack(context, 'Password sudah direset.');
       } catch (resetError) {
         if (mounted) {
