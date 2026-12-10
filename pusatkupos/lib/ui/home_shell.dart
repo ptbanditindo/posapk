@@ -305,8 +305,9 @@ class _HomeShellState extends State<HomeShell>
     'lihat_premium',
   ];
 
-  /// Order, Supplier, Pengingat pelanggan, Karyawan.
-  static const _advancedScreens = {5, 8, 9, 10};
+  /// Order, Supplier, Karyawan. Pengingat pelanggan tetap tampil karena
+  /// mendatangkan servis ulang.
+  static const _advancedScreens = {5, 8, 10};
 
   Operator? get _operator => AppState.instance.operator;
 

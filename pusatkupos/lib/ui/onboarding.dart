@@ -30,27 +30,31 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   int _index = 0;
   bool _busy = false;
 
-  static const _slides = [
+  // Isi slide hanya menyebut fitur yang memang ada di build ini: kirim ke
+  // server butuh relay, dan karyawan hanya ada di Premium.
+  static final _slides = [
     (
-      icon: Icons.storefront_outlined,
-      title: 'Catat penjualan bengkel di satu aplikasi',
+      icon: Icons.receipt_long_outlined,
+      title: 'Nota, stok, dan utang pelanggan di satu tempat',
       body:
-          'Kasir, stok, pelanggan, dan laporan tersimpan di perangkat ini. '
-          'Tidak perlu buku catatan terpisah.',
+          'Setiap nota yang dibuat di kasir langsung mengurangi stok dan '
+          'mencatat sisa bayar pelanggan.',
     ),
     (
       icon: Icons.offline_bolt_outlined,
-      title: 'Penjualan tetap jalan tanpa internet',
-      body:
-          'Data disimpan di perangkat. Saat internet tersedia, data dikirim '
-          'ke server secara otomatis.',
+      title: 'Bisa dipakai tanpa internet',
+      body: serviceConfigured
+          ? 'Data disimpan di HP ini. Begitu ada internet, data dikirim ke '
+                'server.'
+          : 'Semua data disimpan di HP ini. Buat cadangan berkala dari menu '
+                'Pengaturan.',
     ),
     (
-      icon: Icons.groups_outlined,
-      title: 'Pemilik dan karyawan memakai aplikasi yang sama',
+      icon: Icons.notifications_active_outlined,
+      title: 'Ingatkan pelanggan servis lagi',
       body:
-          'Pemilik mengatur toko dan melihat laporan. Karyawan hanya membuka '
-          'menu sesuai izin yang diberikan.',
+          'Aplikasi mencatat kapan pelanggan perlu datang lagi, misalnya '
+          'spooring tiap 6 bulan.',
     ),
   ];
 
