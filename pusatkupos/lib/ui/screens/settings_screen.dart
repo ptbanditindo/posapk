@@ -14,6 +14,8 @@ import '../../state/app_state.dart';
 import '../entry_gate.dart';
 import '../pin_gate.dart';
 import '../widgets.dart';
+import '../widgets/first_missions.dart';
+import '../widgets/guided_tour.dart';
 import 'bengkel_profile_screen.dart';
 import 'diagnostics_screen.dart';
 import 'escrow_screen.dart';
@@ -663,6 +665,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   value: appState.largeText,
                   onChanged: appState.setLargeText,
                 ),
+                if (appState.isOwner)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.tour_outlined),
+                    title: const Text('Ulangi panduan'),
+                    subtitle: const Text(
+                      'Tampilkan lagi tur menu dan daftar misi pertama.',
+                    ),
+                    onTap: () async {
+                      await AppDatabase.instance
+                          .setSetting(missionsHiddenSetting, '0');
+                      AppState.instance.touch();
+                      tourRequest.value++;
+                    },
+                  ),
               ],
             ),
           ),

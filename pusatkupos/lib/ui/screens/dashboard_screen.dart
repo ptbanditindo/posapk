@@ -6,6 +6,7 @@ import '../../data/app_database.dart';
 import '../../data/models.dart';
 import '../../state/app_state.dart';
 import '../widgets.dart';
+import '../widgets/first_missions.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key, required this.onNavigate});
@@ -81,6 +82,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 16),
+              FirstMissionsCard(onNavigate: widget.onNavigate),
               LayoutBuilder(
                 builder: (context, constraints) {
                   final width = constraints.maxWidth >= 760

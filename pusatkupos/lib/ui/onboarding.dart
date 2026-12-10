@@ -15,6 +15,8 @@ import '../data/secure_store.dart';
 import '../data/session_service.dart';
 import '../data/store_settings.dart';
 import '../state/app_state.dart';
+import '../sync/sync_service.dart';
+import 'entry_gate.dart';
 import 'home_shell.dart';
 import 'owner_viewer.dart';
 
@@ -149,7 +151,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     if (!mounted) return false;
     final ownerId = '${owner['owner_id'] ?? ''}';
     final controller = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
@@ -175,11 +177,15 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context, 'baru'),
+            child: const Text('Buat akun baru'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
             child: const Text('Batal'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(context, 'verifikasi'),
             child: const Text('Verifikasi'),
           ),
         ],
@@ -187,7 +193,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     );
     final code = controller.text.trim();
     controller.dispose();
-    if (ok != true) return false;
+    if (ok == 'baru') return _startOver(ownerId);
+    if (ok != 'verifikasi') return false;
     if (code.isEmpty) {
       _showError('Kode pemulihan pemilik wajib diisi.');
       return false;
@@ -199,6 +206,81 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       return false;
     }
     return true;
+  }
+
+  /// Mulai dari nol tanpa kode pemulihan: seluruh data pemilik lama di
+  /// perangkat ini dihapus permanen. Tanpa penghapusan, akun baru bisa
+  /// membuka data toko lama tanpa bukti kepemilikan.
+  Future<bool> _startOver(String oldOwnerId) async {
+    var unsent = 0;
+    try {
+      final summary = await SyncService.instance.outboxSummary();
+      unsent = (summary['total'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      // Ringkasan antrean hanya untuk peringatan.
+    }
+    if (!mounted) return false;
+    final typed = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setLocal) => AlertDialog(
+          scrollable: true,
+          title: const Text('Hapus data lama dan buat akun baru?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Semua data pemilik ${oldOwnerId.isEmpty ? '' : '$oldOwnerId '}'
+                'di perangkat ini akan dihapus permanen: nota, stok, '
+                'pelanggan, laporan, dan PIN. Data ini tidak bisa dikembalikan '
+                'kecuali Anda punya berkas cadangan.',
+              ),
+              if (unsent > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Ada $unsent data yang belum terkirim ke server dan ikut '
+                  'terhapus.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: typed,
+                autofocus: true,
+                textCapitalization: TextCapitalization.characters,
+                decoration: const InputDecoration(
+                  labelText: 'Ketik HAPUS untuk melanjutkan',
+                ),
+                onChanged: (_) => setLocal(() {}),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: typed.text.trim().toUpperCase() == 'HAPUS'
+                  ? () => Navigator.pop(context, true)
+                  : null,
+              child: const Text('Hapus dan buat baru'),
+            ),
+          ],
+        ),
+      ),
+    );
+    typed.dispose();
+    if (confirmed != true || !mounted) return false;
+    await wipeDeviceData();
+    SessionService.allowOwnerRebind = false;
+    return mounted;
   }
 
   Future<void> _startGoogle() => _run(() async {

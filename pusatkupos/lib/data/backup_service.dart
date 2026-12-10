@@ -486,6 +486,7 @@ class BackupService {
         return const BackupResult(ok: false, message: 'Backup dibatalkan.');
       }
       AppLog.instance.event(LogCategory.backup, 'backup.create.ok');
+      await AppDatabase.instance.setSetting('backup.last_manual_at', nowIso());
       return BackupResult(
         ok: true,
         message: portable

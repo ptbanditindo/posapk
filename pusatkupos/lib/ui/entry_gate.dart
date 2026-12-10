@@ -318,6 +318,18 @@ Future<void> resetDeviceSession(BuildContext context) async {
     AppLog.instance.event(LogCategory.database, 'reset.audit.fail', error: error);
   }
 
+  await wipeDeviceData();
+  if (!context.mounted) return;
+  Navigator.of(context).pushAndRemoveUntil(
+    MaterialPageRoute(builder: (_) => const EntryGate()),
+    (_) => false,
+  );
+}
+
+/// Menghapus seluruh data toko, identitas pemilik, PIN, dan sesi di perangkat
+/// ini. Dipakai "Reset perangkat" (pemilik dengan PIN) dan "Buat akun baru"
+/// di layar awal (dengan konfirmasi ketik HAPUS).
+Future<void> wipeDeviceData() async {
   SessionService.allowOwnerRebind = true;
   SyncScheduler.instance.stop();
   await AppDatabase.instance.useMainDatabase();
@@ -345,11 +357,6 @@ Future<void> resetDeviceSession(BuildContext context) async {
   AppState.instance.setOperator(null);
   await AppState.instance.refreshPinState();
   AppLog.instance.event(LogCategory.database, 'device.reset');
-  if (!context.mounted) return;
-  Navigator.of(context).pushAndRemoveUntil(
-    MaterialPageRoute(builder: (_) => const EntryGate()),
-    (_) => false,
-  );
 }
 
 /// PIN perangkat adalah autentikasi pemilik. Bila PIN belum pernah dibuat,

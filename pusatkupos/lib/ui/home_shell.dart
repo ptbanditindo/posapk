@@ -28,6 +28,7 @@ import 'screens/settings_screen.dart';
 import 'screens/stock_screen.dart';
 import 'screens/store_setup_screen.dart';
 import 'screens/supplier_screen.dart';
+import 'widgets/guided_tour.dart';
 import 'widgets/health_surface.dart';
 import 'widgets/store_switcher.dart';
 import 'widgets/sync_status_banner.dart';
@@ -49,6 +50,14 @@ class _HomeShellState extends State<HomeShell>
   DateTime? _pausedAt;
   int _autoLockMinutes = 0;
   bool _locking = false;
+  bool _touring = false;
+
+  /// Penanda posisi menu untuk tur sorot, per indeks layar.
+  final Map<int, GlobalKey> _navKeys = {};
+  final _moreMenuKey = GlobalKey();
+
+  GlobalKey _navKey(int screen) =>
+      _navKeys.putIfAbsent(screen, () => GlobalKey());
 
   @override
   void initState() {
@@ -56,6 +65,7 @@ class _HomeShellState extends State<HomeShell>
     WidgetsBinding.instance.addObserver(this);
     _autoLockMinutes = AppState.instance.autoLockMinutes;
     AppState.instance.addListener(_syncAutoLock);
+    tourRequest.addListener(_replayTour);
     _resetIdleTimer();
     _loadStores();
   }
@@ -63,6 +73,7 @@ class _HomeShellState extends State<HomeShell>
   @override
   void dispose() {
     _idleTimer?.cancel();
+    tourRequest.removeListener(_replayTour);
     AppState.instance.removeListener(_syncAutoLock);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -137,7 +148,76 @@ class _HomeShellState extends State<HomeShell>
     }
     await _maybeStoreSetup();
     await _checkDebtReminders();
+    await _maybeStartTour();
   }
+
+  /// Tur pertama untuk pemilik baru. Muncul sekali; bisa dilewati, dan bisa
+  /// diulang dari Pengaturan.
+  Future<void> _maybeStartTour({bool force = false}) async {
+    if (_touring || !mounted || !(_operator?.isOwner ?? false)) return;
+    if (!force &&
+        await AppDatabase.instance.getSetting(tourDoneSetting) == '1') {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _position = 0);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    _touring = true;
+    try {
+      final visible = _visible;
+      final wide = MediaQuery.sizeOf(context).width >= 900;
+      GlobalKey? keyFor(int screen) =>
+          visible.contains(screen) ? _navKey(screen) : null;
+      final steps = <TourStep>[
+        const TourStep(
+          icon: Icons.waving_hand_outlined,
+          title: 'Selamat datang!',
+          body: 'Ikuti tur singkat ini (kurang dari 1 menit) untuk mengenal '
+              'menu utama. Bisa dilewati kapan saja.',
+        ),
+        TourStep(
+          icon: Icons.dashboard_outlined,
+          target: keyFor(0),
+          title: 'Ringkasan',
+          body: 'Penjualan hari ini, stok menipis, dan piutang pelanggan. '
+              'Daftar misi pertama juga ada di sini.',
+        ),
+        TourStep(
+          icon: Icons.point_of_sale_outlined,
+          target: keyFor(1),
+          title: 'Kasir',
+          body: 'Buat nota servis atau jual sparepart. Stok berkurang dan '
+              'pembayaran tercatat otomatis.',
+        ),
+        TourStep(
+          icon: Icons.history,
+          target: keyFor(2),
+          title: 'Riwayat',
+          body: 'Cari nota lama, terima pelunasan, retur, atau batalkan nota.',
+        ),
+        TourStep(
+          icon: Icons.menu,
+          target: wide ? keyFor(4) : _moreMenuKey,
+          title: wide ? 'Stok dan menu lain' : 'Menu lain',
+          body: 'Stok, pelanggan, laporan, dan pengaturan ada di sini. '
+              'Mulailah dengan memasukkan barang ke Stok.',
+        ),
+        const TourStep(
+          icon: Icons.flag_outlined,
+          title: 'Selesaikan misi pertama',
+          body: 'Kerjakan misi di Ringkasan satu per satu. Setiap misi '
+              'tercentang sendiri saat selesai.',
+        ),
+      ];
+      await showGuidedTour(context, steps: steps);
+      await AppDatabase.instance.setSetting(tourDoneSetting, '1');
+    } finally {
+      _touring = false;
+    }
+  }
+
+  void _replayTour() => _maybeStartTour(force: true);
 
   /// Pemilik baru diminta mengisi nama bengkel dan jenis bengkel sekali.
   Future<void> _maybeStoreSetup() async {
@@ -551,7 +631,10 @@ class _HomeShellState extends State<HomeShell>
                       destinations: [
                         for (final index in visible)
                           NavigationRailDestination(
-                            icon: Icon(_allIcons[index]),
+                            icon: KeyedSubtree(
+                              key: _navKey(index),
+                              child: Icon(_allIcons[index]),
+                            ),
                             selectedIcon: Icon(
                               _allIcons[index],
                               color: Theme.of(context).colorScheme.primary,
@@ -584,12 +667,18 @@ class _HomeShellState extends State<HomeShell>
                   destinations: [
                     for (var i = 0; i < 3 && i < visible.length; i++)
                       NavigationDestination(
-                        icon: Icon(_allIcons[visible[i]]),
+                        icon: KeyedSubtree(
+                          key: _navKey(visible[i]),
+                          child: Icon(_allIcons[visible[i]]),
+                        ),
                         selectedIcon: Icon(_allIcons[visible[i]]),
                         label: _allLabels[visible[i]],
                       ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.menu),
+                    NavigationDestination(
+                      icon: KeyedSubtree(
+                        key: _moreMenuKey,
+                        child: const Icon(Icons.menu),
+                      ),
                       label: 'Menu lain',
                     ),
                   ],
