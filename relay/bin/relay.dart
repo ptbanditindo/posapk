@@ -66,7 +66,7 @@ Future<void> main(List<String> arguments) async {
   try {
     switch (command.name) {
       case 'migrate':
-        print(jsonEncode({'ok': true, 'database': config.databaseUrl}));
+        print(jsonEncode({'ok': true, 'database': _maskDbUrl(config.databaseUrl)}));
         break;
       case 'key':
         final license = LicenseService(db);
@@ -476,11 +476,19 @@ Future<void> _serve(Database db, RelayConfig config) async {
   print(jsonEncode({
     'ok': true,
     'listen': 'http://${config.host}:${http.port}',
-    'database': config.databaseUrl,
+    'database': _maskDbUrl(config.databaseUrl),
     'google_login': config.googleClientId.isNotEmpty,
     'license_public_key': await server.license.publicKey(),
   }));
   await ProcessSignal.sigint.watch().first;
   await http.close();
   await db.close();
+}
+
+/// Alamat database tanpa password, untuk ditulis ke log.
+String _maskDbUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.userInfo.contains(':')) return url;
+  final user = uri.userInfo.split(':').first;
+  return uri.replace(userInfo: '$user:***').toString();
 }

@@ -518,6 +518,10 @@ WHERE t.token = @token AND t.owner_id = @owner AND t.revoked = false
     if (code.length < 8 || code.length > 96) {
       return _error(400, 'Kode tidak valid.', code: 'invalid_code');
     }
+    // Kuota dihitung per akun pemilik, bukan per kode acak di HP: kode
+    // berganti saat aplikasi diinstal ulang sehingga kuota bisa di-reset,
+    // dan kode yang sama di pemilik lain tidak boleh berbagi kuota.
+    final quotaKey = 'owner:${device['owner_id']}';
     final reported =
         ((body['used'] as num?)?.toInt() ?? 0).clamp(0, _followupQuotaLimit);
     final consume = body['consume'] == true;
@@ -529,7 +533,7 @@ VALUES (@code, @used, now())
 ON CONFLICT (user_code) DO UPDATE
 SET used = GREATEST(followup_quota.used, EXCLUDED.used), updated_at = now()
 ''',
-        {'code': code, 'used': reported},
+        {'code': quotaKey, 'used': reported},
       );
       var consumed = false;
       if (consume) {
@@ -539,13 +543,13 @@ UPDATE followup_quota SET used = used + 1, updated_at = now()
 WHERE user_code = @code AND used < @limit
 RETURNING used
 ''',
-          {'code': code, 'limit': _followupQuotaLimit},
+          {'code': quotaKey, 'limit': _followupQuotaLimit},
         );
         consumed = rows.isNotEmpty;
       }
       final row = await tx.one(
         'SELECT used FROM followup_quota WHERE user_code = @code',
-        {'code': code},
+        {'code': quotaKey},
       );
       final used = (row?['used'] as num?)?.toInt() ?? reported;
       return (used: used, consumed: consumed);
@@ -3090,6 +3094,10 @@ LIMIT @limit OFFSET @offset
       await tx.execute(
         'DELETE FROM owner_identities WHERE owner_id = @owner',
         {'owner': ownerId},
+      );
+      await tx.execute(
+        'DELETE FROM followup_quota WHERE user_code = @code',
+        {'code': 'owner:$ownerId'},
       );
       return tx.execute(
         'DELETE FROM owners WHERE owner_id = @owner',

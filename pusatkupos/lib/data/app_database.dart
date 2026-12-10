@@ -4002,10 +4002,13 @@ COALESCE((SELECT ${roundDivideSql('SUM(harga_batas_saat_transaksi * COALESCE(jum
     final args = <Object?>[isoStartOfDay(start), isoEndOfDay(end)];
     if (term.isNotEmpty) {
       where.write(
+        // Nama di nota tidak berubah setelah terbit, jadi nama pelanggan saat
+        // ini (mis. setelah digabung) ikut dicari.
         " AND (r.no_nota LIKE ? ESCAPE '\\' OR "
-        "COALESCE(NULLIF(TRIM(r.customer_nama), ''), c.nama) LIKE ? ESCAPE '\\')",
+        "COALESCE(NULLIF(TRIM(r.customer_nama), ''), c.nama) LIKE ? ESCAPE '\\' "
+        "OR c.nama LIKE ? ESCAPE '\\')",
       );
-      args.addAll(['%$escaped%', '%$escaped%']);
+      args.addAll(['%$escaped%', '%$escaped%', '%$escaped%']);
     }
     if (onlyReceivable) {
       where.write(" AND r.sisa_bayar > 0 AND r.status != 'VOID'");
