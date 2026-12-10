@@ -4336,43 +4336,68 @@ COALESCE((SELECT ${roundDivideSql('SUM(harga_batas_saat_transaksi * COALESCE(jum
           hlcCounter: stockHlc.counter,
         );
       }
-      final payments = await txn.rawQuery(
-        'SELECT COALESCE(SUM(nominal), 0) AS total FROM service_payments '
-        "WHERE service_record_id = ? AND nominal > 0 AND jenis != 'REFUND'",
+      // Uang dikembalikan per cara bayar: pembayaran tunai kembali tunai,
+      // transfer kembali transfer. Retur membuat baris REFUND sekaligus
+      // mengisi sale_returns.total_refund, jadi keduanya tidak dijumlahkan;
+      // total_refund hanya dipakai bila baris REFUND-nya belum tiba lewat
+      // sinkron.
+      final perMethod = await txn.rawQuery(
+        "SELECT metode, "
+        "COALESCE(SUM(CASE WHEN jenis != 'REFUND' AND nominal > 0 "
+        "THEN nominal ELSE 0 END), 0) AS paid, "
+        "COALESCE(SUM(CASE WHEN jenis = 'REFUND' THEN -nominal ELSE 0 END), 0) "
+        "AS refunded "
+        'FROM service_payments WHERE service_record_id = ? GROUP BY metode',
         [id],
       );
-      final paid = (payments.first['total'] as int?) ?? 0;
+      final remaining = <String, int>{'CASH': 0, 'TRANSFER': 0};
+      var refundedViaPayments = 0;
+      for (final row in perMethod) {
+        final metode = '${row['metode']}' == 'TRANSFER' ? 'TRANSFER' : 'CASH';
+        final paid = (row['paid'] as num?)?.toInt() ?? 0;
+        final refunded = (row['refunded'] as num?)?.toInt() ?? 0;
+        refundedViaPayments += refunded;
+        remaining[metode] = remaining[metode]! + paid - refunded;
+      }
       final returnRefund = await txn.rawQuery(
         'SELECT COALESCE(SUM(total_refund), 0) AS total FROM sale_returns '
         "WHERE service_record_id = ? AND deleted_at IS NULL AND status = 'AKTIF'",
         [id],
       );
-      final alreadyRefund = await txn.rawQuery(
-        'SELECT COALESCE(SUM(-nominal), 0) AS total FROM service_payments '
-        "WHERE service_record_id = ? AND jenis = 'REFUND'",
-        [id],
-      );
       final refundedViaReturns = (returnRefund.first['total'] as int?) ?? 0;
-      final refundedViaPayments = (alreadyRefund.first['total'] as int?) ?? 0;
-      final sisaRefund = paid - refundedViaReturns - refundedViaPayments;
-      if (sisaRefund > 0) {
-        final refunded = await txn.query(
-          'service_payments',
-          where: 'service_record_id = ? AND jenis = ? AND request_id = ?',
-          whereArgs: [id, 'REFUND', 'void-${rows.first['sync_id']}'],
-          limit: 1,
-        );
-        if (refunded.isEmpty) {
+      var belumTercatat = refundedViaReturns - refundedViaPayments;
+      for (final metode in const ['CASH', 'TRANSFER']) {
+        if (belumTercatat <= 0) break;
+        final take = remaining[metode]!.clamp(0, belumTercatat).toInt();
+        remaining[metode] = remaining[metode]! - take;
+        belumTercatat -= take;
+      }
+      final voidRequest = 'void-${rows.first['sync_id']}';
+      final refunded = await txn.query(
+        'service_payments',
+        columns: ['id'],
+        where: 'service_record_id = ? AND jenis = ? '
+            'AND (request_id = ? OR request_id LIKE ?)',
+        whereArgs: [id, 'REFUND', voidRequest, '$voidRequest-%'],
+        limit: 1,
+      );
+      var sisaRefund = 0;
+      if (refunded.isEmpty) {
+        for (final metode in const ['CASH', 'TRANSFER']) {
+          final nominal = remaining[metode]!;
+          if (nominal <= 0) continue;
+          sisaRefund += nominal;
           final refundSyncId = newSyncId();
           await txn.insert('service_payments', {
             'sync_id': refundSyncId,
             'service_record_id': id,
             'jenis': 'REFUND',
-            'metode': rows.first['metode_bayar'] ?? 'CASH',
-            'nominal': -sisaRefund,
+            'metode': metode,
+            'nominal': -nominal,
             'waktu': now,
             'operator': actorValue.label,
-            'request_id': 'void-${rows.first['sync_id']}',
+            'request_id':
+                metode == 'CASH' ? voidRequest : '$voidRequest-$metode',
             'kas_kategori': 'REFUND',
             'catatan': cleanReason,
             'created_at': now,
@@ -4384,16 +4409,18 @@ COALESCE((SELECT ${roundDivideSql('SUM(harga_batas_saat_transaksi * COALESCE(jum
             'kategori': 'REFUND',
             'sumber_entity': 'service_payment',
             'sumber_sync_id': refundSyncId,
-            'nominal': -sisaRefund,
-            'metode': rows.first['metode_bayar'] ?? 'CASH',
+            'nominal': -nominal,
+            'metode': metode,
             'operator': actorValue.label,
             'catatan': 'Void ${rows.first['no_nota']}',
             'created_at': now,
             'updated_at': now,
           });
-          // Perangkat lain hanya menyamakan status saat void, jadi REFUND
-          // dikirim sebagai amplop pembayaran agar tidak hilang dari kas.
-          if (enqueuePayment != null) await enqueuePayment(txn, id);
+        }
+        // Perangkat lain hanya menyamakan status saat void, jadi REFUND
+        // dikirim sebagai amplop pembayaran agar tidak hilang dari kas.
+        if (sisaRefund > 0 && enqueuePayment != null) {
+          await enqueuePayment(txn, id);
         }
       }
       final netPaid = await txn.rawQuery(

@@ -169,7 +169,7 @@ class _PurchaseDebtTabState extends State<PurchaseDebtTab> {
     final sisa = (purchase['sisa_utang'] as num?)?.toInt() ?? 0;
     if (sisa <= 0) return;
     final nominal = TextEditingController(
-      text: formatRupiahPlain(sisa).replaceAll('.', ''),
+      text: formatRupiahInput(sisa),
     );
     final catatan = TextEditingController();
     var metode = 'CASH';

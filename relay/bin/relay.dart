@@ -62,7 +62,7 @@ Future<void> main(List<String> arguments) async {
     exit(64);
   }
   final config = RelayConfig.fromEnv();
-  final db = await Database.open(config.databaseUrl);
+  final db = await Database.open(config.databaseUrl, poolSize: config.dbPoolSize);
   try {
     switch (command.name) {
       case 'migrate':

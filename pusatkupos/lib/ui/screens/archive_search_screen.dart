@@ -469,12 +469,8 @@ class _ArchiveReturnDialogState extends State<_ArchiveReturnDialog> {
         _lines = lines;
         for (final line in lines) {
           final key = '${line['line_type']}:${line['sync_id']}';
-          _qty[key] = TextEditingController(
-            text: formatQuantity(
-              (line['sisa_milli'] as num?)?.toInt() ?? 0,
-              3,
-            ),
-          );
+          // Mulai kosong: hanya baris yang diisi pengguna yang diretur.
+          _qty[key] = TextEditingController();
         }
         _loading = false;
       });
@@ -620,6 +616,7 @@ class _ArchiveReturnDialogState extends State<_ArchiveReturnDialog> {
                                   decoration: const InputDecoration(
                                     isDense: true,
                                     labelText: 'Jumlah',
+                                    hintText: '0',
                                   ),
                                 ),
                               ),

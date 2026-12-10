@@ -1042,6 +1042,11 @@ class BackupService {
       await db.close();
       try {
         await platform.replaceDatabase(targetPath, newPath);
+        // Salinan sudah divalidasi di staging. Tandai selesai sebelum
+        // dibuka ulang: tanpa penanda, reopen() menganggap restore terputus
+        // lalu mengembalikan database lama diam-diam. Bila pemeriksaan di
+        // bawah gagal, database lama dipulihkan dari salinan pengaman.
+        await platform.commitReplacedDatabase(targetPath);
         await db.reopen();
         final integrity = await db.db.rawQuery('PRAGMA integrity_check');
         final result = integrity.isEmpty
@@ -1060,14 +1065,15 @@ class BackupService {
             '(v$version, seharusnya v${AppDatabase.schemaVersion}).',
           );
         }
-        await platform.commitReplacedDatabase(targetPath);
       } catch (error) {
         await db.close();
-        final rolledBack = await platform.rollbackReplacedDatabase(targetPath);
-        if (!rolledBack && safetyCopy != null) {
+        var restoredOld =
+            await platform.rollbackReplacedDatabase(targetPath);
+        if (!restoredOld && safetyCopy != null) {
           try {
             await platform.replaceDatabase(targetPath, safetyCopy);
             await platform.commitReplacedDatabase(targetPath);
+            restoredOld = true;
           } catch (_) {
             // Biarkan error asli dilaporkan; salinan pengaman tetap ada.
           }
@@ -1079,7 +1085,10 @@ class BackupService {
         }
         return BackupResult(
           ok: false,
-          message: 'Restore gagal dan data lama dikembalikan: $error',
+          message: restoredOld
+              ? 'Restore gagal dan data lama dikembalikan: $error'
+              : 'Restore gagal dan data lama tidak bisa dikembalikan '
+                    'otomatis: $error',
         );
       }
 

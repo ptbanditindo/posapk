@@ -2332,7 +2332,11 @@ class PurchaseService {
       limit: 1,
     );
     final next = rows.isEmpty ? 1 : ((rows.first['terakhir'] as num).toInt() + 1);
-    final number = '$prefix-$device-${next.toString().padLeft(4, '0')}';
+    // Urutan direset per tanggal, jadi tanggal wajib ikut di nomor agar
+    // nomor hari ini tidak bentrok dengan nomor hari sebelumnya.
+    final compactDate = key.replaceAll('-', '');
+    final number =
+        '$prefix-$device-$compactDate-${next.toString().padLeft(4, '0')}';
     if (rows.isEmpty) {
       await txn.insert('document_counters', {
         'device_id': device,

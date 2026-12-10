@@ -15,11 +15,20 @@ class SyncSecrets {
   static const Set<String> _scopedKeys = {
     'sync.relay_device_token',
     'sync.store_key',
+    'sync.store_key_ring',
     'device.current_token',
     'recovery.escrow_bundle',
     'recovery.escrow_phrase',
     'recovery.escrow_shares',
   };
+
+  /// Salinan global lama kunci ini bisa milik toko mana pun (dulu tertimpa
+  /// toko yang terakhir menulis), jadi tidak dipindahkan otomatis. Pemanggil
+  /// memeriksa kecocokannya sendiri lewat [readLegacy].
+  static const Set<String> _noAutoMigrate = {'sync.store_key_ring'};
+
+  /// Nilai global lama (sebelum dipisah per toko), tanpa memindahkannya.
+  Future<String?> readLegacy(String key) => SecureStore.instance.read(key);
 
   String _scope() {
     final id = AppDatabase.instance.activeStoreId;
@@ -34,7 +43,7 @@ class SyncSecrets {
     final scoped = _scopedKey(key, storeId);
     final value = await SecureStore.instance.read(scoped);
     if (value != null && value.isNotEmpty) return value;
-    if (storeId != null) return null;
+    if (storeId != null || _noAutoMigrate.contains(key)) return null;
     // Rahasia global lama selalu milik toko yang terakhir aktif, jadi aman
     // dipindahkan ke namespace toko yang sedang aktif saat ini.
     final legacy = await SecureStore.instance.read(key);

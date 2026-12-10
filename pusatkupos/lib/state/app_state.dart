@@ -30,8 +30,8 @@ class AppState extends ChangeNotifier {
   ThemeMode themeMode = ThemeMode.system;
   int autoLockMinutes = 5;
 
-  /// Tampilan sederhana: menu lanjutan (order, supplier, pengingat,
-  /// karyawan) disembunyikan dari navigasi. Bawaan hidup untuk pengguna baru.
+  /// Tampilan sederhana: menu lanjutan (order, supplier, karyawan)
+  /// disembunyikan dari navigasi. Bawaan hidup untuk pengguna baru.
   bool simpleMode = true;
 
   /// Memperbesar seluruh tulisan aplikasi (di atas pengaturan sistem).

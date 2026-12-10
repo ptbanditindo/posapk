@@ -13,6 +13,8 @@ class RelayConfig {
     this.deviceActiveDays = 30,
     this.archiveLimitBytes = 2 * 1024 * 1024 * 1024,
     this.allowedOrigins = const [],
+    this.trustProxy = false,
+    this.dbPoolSize = 10,
   });
 
   final String host;
@@ -29,6 +31,14 @@ class RelayConfig {
   /// Origin web yang diizinkan. Kosong berarti tidak ada klien browser yang
   /// dilayani; aplikasi native tidak memakai CORS dan tetap berjalan.
   final List<String> allowedOrigins;
+
+  /// Hidup hanya bila relay berada di belakang reverse proxy milik sendiri
+  /// (nginx, Caddy) yang menulis X-Forwarded-For. Tanpa proxy, header itu
+  /// bisa diisi bebas oleh klien untuk mengakali batas percobaan.
+  final bool trustProxy;
+
+  /// Jumlah maksimum koneksi PostgreSQL yang dibuka bersamaan.
+  final int dbPoolSize;
 
   factory RelayConfig.fromEnv() {
     final fileEnv = _readDotEnv();
@@ -74,6 +84,9 @@ class RelayConfig {
           .map((origin) => origin.trim())
           .where((origin) => origin.isNotEmpty)
           .toList(),
+      trustProxy: const {'1', 'true', 'yes'}
+          .contains((read('RELAY_TRUST_PROXY') ?? '').toLowerCase()),
+      dbPoolSize: int.tryParse(read('RELAY_DB_POOL_SIZE') ?? '') ?? 10,
     );
   }
 }

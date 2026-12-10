@@ -215,7 +215,11 @@ class _PosScreenState extends State<PosScreen> {
   /// Pelanggan wajib bila unit wajib dipilih atau nota belum lunas. Penjualan
   /// lunas boleh memakai "Pelanggan umum".
   bool get _customerRequired =>
-      _unitRequired || (_total - _bayarCents) > 0;
+      _unitRequired || (!_isEstimate && (_total - _bayarCents) > 0);
+
+  /// Estimasi bukan transaksi uang: tidak ada pembayaran, utang, atau jatuh
+  /// tempo.
+  bool get _isEstimate => _jenis == transactionEstimasiSaja;
   bool get _bayarInvalid =>
       _bayar.text.trim().isNotEmpty &&
       tryParseRupiahToCents(_bayar.text) == null;
@@ -641,7 +645,7 @@ class _PosScreenState extends State<PosScreen> {
       );
       return;
     }
-    if (_bayarInvalid) {
+    if (!_isEstimate && _bayarInvalid) {
       showSnack(
         context,
         'Nominal bayar harus berupa angka tanpa titik atau huruf.',
@@ -649,7 +653,7 @@ class _PosScreenState extends State<PosScreen> {
       );
       return;
     }
-    if (_metode == 'TRANSFER' && _bayarCents > _total) {
+    if (!_isEstimate && _metode == 'TRANSFER' && _bayarCents > _total) {
       showSnack(
         context,
         'Pembayaran transfer tidak boleh melebihi tagihan.',
@@ -657,7 +661,9 @@ class _PosScreenState extends State<PosScreen> {
       );
       return;
     }
-    final sisa = (_total - _bayarCents).clamp(0, _total).toInt();
+    final sisa = _isEstimate
+        ? 0
+        : (_total - _bayarCents).clamp(0, _total).toInt();
     if (sisa > 0) {
       if (!AppState.instance.isOwner && !_canCredit) {
         showSnack(
@@ -1638,7 +1644,7 @@ class _PosScreenState extends State<PosScreen> {
                       'Sisa belum dibayar',
                       (_total - _bayarCents).clamp(0, _total).toInt(),
                     ),
-                    if ((_total - _bayarCents) > 0) ...[
+                    if (!_isEstimate && (_total - _bayarCents) > 0) ...[
                       const SizedBox(height: 8),
                       InkWell(
                         onTap: _pickJatuhTempo,

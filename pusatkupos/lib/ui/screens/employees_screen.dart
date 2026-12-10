@@ -563,11 +563,18 @@ class _CompensationDialogState extends State<_CompensationDialog> {
     _gaji = TextEditingController(
       text: formatRupiahPlain((employee['gaji_bulanan'] as num?)?.toInt() ?? 0),
     );
+    // Mode NOMINAL disimpan dalam sen (seperti uang lain), mode PERSEN
+    // berupa angka persen biasa.
+    String komisiText(Object? raw) {
+      final value = (raw as num?)?.toInt() ?? 0;
+      return _mode == 'NOMINAL' ? formatRupiahInput(value) : '$value';
+    }
+
     _barang = TextEditingController(
-      text: '${(employee['komisi_barang_nilai'] as num?)?.toInt() ?? 0}',
+      text: komisiText(employee['komisi_barang_nilai']),
     );
     _jasa = TextEditingController(
-      text: '${(employee['komisi_jasa_nilai'] as num?)?.toInt() ?? 0}',
+      text: komisiText(employee['komisi_jasa_nilai']),
     );
     _tanggal = TextEditingController(
       text: '${(employee['payroll_tanggal'] as num?)?.toInt() ?? 1}',
@@ -601,8 +608,13 @@ class _CompensationDialogState extends State<_CompensationDialog> {
 
   void _save() {
     final gaji = tryParseRupiahToCents(_gaji.text);
-    final barang = int.tryParse(_barang.text.trim());
-    final jasa = int.tryParse(_jasa.text.trim());
+    final nominal = _mode == 'NOMINAL';
+    final barang = nominal
+        ? tryParseRupiahToCents(_barang.text)
+        : int.tryParse(_barang.text.trim());
+    final jasa = nominal
+        ? tryParseRupiahToCents(_jasa.text)
+        : int.tryParse(_jasa.text.trim());
     final tanggal = int.tryParse(_tanggal.text.trim());
     final hari = int.tryParse(_hari.text.trim());
     if (gaji == null || barang == null || jasa == null) {

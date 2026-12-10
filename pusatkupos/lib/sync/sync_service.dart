@@ -135,6 +135,20 @@ class SyncService {
       storeId: storeId,
     );
     if (single == null || single.isEmpty) return null;
+    // Cincin kunci global versi lama dipakai hanya bila kunci aktifnya sama
+    // dengan kunci toko ini; bila tidak, cincin itu milik toko lain.
+    final legacyRaw = await SyncSecrets.instance.readLegacy(_keyRingSecret);
+    if (legacyRaw != null && legacyRaw.isNotEmpty) {
+      try {
+        final legacy = StoreKeyRing.fromJson(legacyRaw);
+        if (b64e(legacy.active) == single) {
+          await _saveStoreKeyRing(legacy, storeId: storeId);
+          return legacy;
+        }
+      } on Object {
+        // Cincin lama rusak: abaikan dan bangun dari kunci tunggal.
+      }
+    }
     final ring = StoreKeyRing(
       activeVersion: 1,
       keys: {1: b64d(single)},
@@ -3782,10 +3796,24 @@ class SyncService {
     final seed = '${error.notaSyncId}|${sorted.join('|')}';
     final requestId = 'comp-${sha256Hex(utf8.encode(seed)).substring(0, 32)}';
     final stamp = nowIso();
-    final localDevice = await _localRelayDeviceId(AppDatabase.instance.db);
-    final originRows = await AppDatabase.instance.db.query(
+    final db = AppDatabase.instance.db;
+    // Retur lokal mencatat id relay, atau id perangkat bila dibuat sebelum
+    // perangkat terdaftar di relay.
+    final localIds = <String>{
+      await _localRelayDeviceId(db),
+      ...(await db.query(
+        'app_meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: ['device.current_id'],
+        limit: 1,
+      ))
+          .map((row) => '${row['value'] ?? ''}'),
+    }..remove('');
+    if (localIds.isEmpty) return;
+    final originRows = await db.query(
       'sale_returns',
-      columns: ['sync_id'],
+      columns: ['sync_id', 'device_id'],
       where: 'sync_id IN (${List.filled(sorted.length, '?').join(',')})',
       whereArgs: sorted,
     );
@@ -3793,7 +3821,7 @@ class SyncService {
     // kompensasi. Perangkat lain membiarkan antrean ini kosong.
     final ownReturns = {
       for (final row in originRows)
-        if ('${row['device_id'] ?? ''}' == localDevice) '${row['sync_id']}',
+        if (localIds.contains('${row['device_id'] ?? ''}')) '${row['sync_id']}',
     };
     if (ownReturns.isEmpty) return;
     await AppDatabase.instance.db.transaction((txn) async {

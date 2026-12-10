@@ -79,6 +79,15 @@ class PeriodClosingService {
     if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(periode)) {
       throw ArgumentError('Periode tutup buku harus berformat YYYY-MM.');
     }
+    final hariIni = DateTime.now();
+    final bulanIni =
+        '${hariIni.year}-${hariIni.month.toString().padLeft(2, '0')}';
+    if (periode.compareTo(bulanIni) >= 0) {
+      throw StateError(
+        'Bulan yang sedang berjalan belum bisa ditutup. Tutup buku setelah '
+        'bulan berakhir.',
+      );
+    }
     final storeId = await SyncService.instance.storeId();
     final zonaResolved = await _zona(zona);
     final aggregate = await _aggregate(periode);

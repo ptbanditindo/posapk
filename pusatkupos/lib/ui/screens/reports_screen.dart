@@ -225,15 +225,29 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _tutupBuku() async {
+    // Hanya bulan yang sudah berakhir: hari terakhir yang bisa dipilih adalah
+    // akhir bulan lalu.
+    final now = DateTime.now();
+    final akhirBulanLalu = DateTime(now.year, now.month, 0);
     final picked = await showDatePicker(
       context: context,
-      initialDate: DateTime.now(),
+      helpText: 'Pilih tanggal di bulan yang ditutup',
+      initialDate: akhirBulanLalu,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: akhirBulanLalu,
     );
     if (picked == null || !mounted) return;
     final periode =
         '${picked.year}-${picked.month.toString().padLeft(2, '0')}';
+    final lanjut = await confirmAction(
+      context,
+      title: 'Tutup buku ${monthId.format(picked)}?',
+      message: 'Ringkasan penjualan, kas, dan stok bulan ini disimpan sebagai '
+          'laporan akhir. Laporan ini tetap bisa dibuka walau nota lama '
+          'nanti dihapus dari HP.',
+      confirmLabel: 'Tutup buku',
+    );
+    if (!lanjut || !mounted) return;
     try {
       final result = await PeriodClosingService.instance.close(periode);
       if (!mounted) return;

@@ -3213,11 +3213,18 @@ ON CONFLICT (owner_id) DO UPDATE SET
   }
 
   String _clientIp(Request request) {
-    final forwarded = request.headers['x-forwarded-for'] ?? '';
-    final first = forwarded.split(',').first.trim();
-    if (first.isNotEmpty) return first;
     final info = request.context['shelf.io.connection_info'];
-    return info is HttpConnectionInfo ? info.remoteAddress.address : 'unknown';
+    final peer =
+        info is HttpConnectionInfo ? info.remoteAddress.address : 'unknown';
+    if (!config.trustProxy) return peer;
+    // Proxy sendiri menambahkan alamat klien di ujung kanan. Entri di
+    // kirinya dikirim klien dan tidak bisa dipercaya.
+    final forwarded = (request.headers['x-forwarded-for'] ?? '')
+        .split(',')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+    return forwarded.isEmpty ? peer : forwarded.last;
   }
 
   bool _looksLikeEmail(String value) =>

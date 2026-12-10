@@ -7,6 +7,7 @@ import 'package:intl/date_symbol_data_local.dart';
 
 import 'package:pusatkupos/auth/operator.dart';
 import 'package:pusatkupos/data/app_database.dart';
+import 'package:pusatkupos/data/feature_flags.dart';
 import 'package:pusatkupos/data/store_settings.dart';
 import 'package:pusatkupos/state/app_state.dart';
 import 'package:pusatkupos/ui/screens/pos_screen.dart';
@@ -176,6 +177,58 @@ void main() {
       await tester.tap(find.text('Simpan nota'));
       await settle(tester, 40);
     }
+    final records = await tester.runAsync(
+      () => AppDatabase.instance.listRecords(),
+    );
+    expect(records, isEmpty);
+    final stock = await tester.runAsync(
+      () => AppDatabase.instance.listStock(),
+    );
+    expect(stock!.firstWhere((item) => item.id == stockId).jumlah, 4);
+  });
+
+  testWidgets('estimasi saja tanpa bayar tersimpan, bukan utang',
+      (tester) async {
+    final stockId = await pumpPos(tester);
+    // Unit kendaraan dimatikan agar yang diuji hanya aturan utang: estimasi
+    // tanpa bayar tidak boleh meminta jatuh tempo atau nama pelanggan.
+    await tester.runAsync(
+      () => FeatureFlagsService.instance.setEnabled(
+        key: featureUnitKendaraan,
+        enabled: false,
+        actor: Operator.owner,
+      ),
+    );
+    final chip = find.text('Estimasi saja');
+    if (chip.evaluate().isEmpty) {
+      markTestSkipped('Jenis "Estimasi saja" tidak aktif di pengaturan.');
+      return;
+    }
+    await tester.tap(chip);
+    await settle(tester);
+    await tapVisible(tester, find.widgetWithText(TextButton, 'Tambah').last);
+    await tester.tap(find.text('Pilih barang'));
+    await settle(tester);
+    await tester.tap(find.textContaining('Shockbreaker depan · stok').last);
+    await settle(tester);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(TextField, 'Jumlah'),
+      ),
+      '1',
+    );
+    await tester.tap(find.text('Masukkan'));
+    await settle(tester);
+    // Dulu: wajib jatuh tempo dan nama pelanggan seperti nota utang.
+    expect(find.text('Jatuh tempo (wajib)'), findsNothing);
+    await tester.tap(find.text('Simpan estimasi'));
+    await settle(tester, 40);
+
+    final estimates = await tester.runAsync(
+      () => AppDatabase.instance.db.query('estimates'),
+    );
+    expect(estimates, hasLength(1));
     final records = await tester.runAsync(
       () => AppDatabase.instance.listRecords(),
     );

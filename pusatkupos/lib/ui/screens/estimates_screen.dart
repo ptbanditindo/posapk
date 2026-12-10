@@ -921,7 +921,7 @@ class _RevisionDialogState extends State<_RevisionDialog> {
         .map((line) => TextEditingController(text: line.qtyLabel))
         .toList();
     _diskon = TextEditingController(
-      text: formatRupiahPlain(widget.defaultDiskon),
+      text: formatRupiahInput(widget.defaultDiskon),
     );
   }
 
@@ -1096,7 +1096,7 @@ class _PaymentDialog extends StatefulWidget {
 class _PaymentDialogState extends State<_PaymentDialog> {
   String _metode = 'CASH';
   late final TextEditingController _bayar = TextEditingController(
-    text: formatRupiahPlain(widget.totalCents),
+    text: formatRupiahInput(widget.totalCents),
   );
   String? _error;
 

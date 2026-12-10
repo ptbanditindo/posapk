@@ -519,7 +519,11 @@ class _PremiumScreenState extends State<PremiumScreen> {
         account: account,
       ),
     );
-    if (input == null) return;
+    if (input == null || !mounted) return;
+    if (input.password.isNotEmpty && input.password.length < 8) {
+      showSnack(context, 'Password minimal 8 huruf atau angka.', error: true);
+      return;
+    }
     try {
       await AccountService.instance.updateAccount(
         account['id'] as int,
@@ -534,9 +538,23 @@ class _PremiumScreenState extends State<PremiumScreen> {
         enqueue: (txn, syncId) =>
             SyncService.instance.enqueueEmployee(syncId, txn: txn),
       );
+      if (input.password.isNotEmpty) {
+        await AccountService.instance.resetPassword(
+          account['id'] as int,
+          password: input.password,
+          actor: AppState.instance.requireOperator,
+        );
+      }
       await _load();
       await _pushAccountsToServer(silent: true);
-      if (mounted) showSnack(context, 'Akun ${input.username} diperbarui.');
+      if (mounted) {
+        showSnack(
+          context,
+          input.password.isNotEmpty
+              ? 'Akun ${input.username} diperbarui, password baru tersimpan.'
+              : 'Akun ${input.username} diperbarui.',
+        );
+      }
     } catch (error) {
       if (mounted) {
         showSnack(context, 'Akun gagal diperbarui: $error', error: true);

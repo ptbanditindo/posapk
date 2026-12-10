@@ -7,19 +7,24 @@ import 'config.dart';
 class Database {
   Database(this._conn);
 
-  final Connection _conn;
+  /// Kumpulan koneksi: request yang berjalan bersamaan tidak saling menunggu
+  /// di satu koneksi. Transaksi tetap memakai satu koneksi selama berjalan.
+  final Pool<void> _conn;
 
-  static Future<Database> open(String url) async {
+  static Future<Database> open(String url, {int poolSize = 10}) async {
     final parts = DbParts.parse(url);
-    final conn = await Connection.open(
-      Endpoint(
-        host: parts.host,
-        port: parts.port,
-        database: parts.database,
-        username: parts.username,
-        password: parts.password,
-      ),
-      settings: ConnectionSettings(
+    final conn = Pool<void>.withEndpoints(
+      [
+        Endpoint(
+          host: parts.host,
+          port: parts.port,
+          database: parts.database,
+          username: parts.username,
+          password: parts.password,
+        ),
+      ],
+      settings: PoolSettings(
+        maxConnectionCount: poolSize < 1 ? 1 : poolSize,
         sslMode: parts.sslMode == 'disable' ? SslMode.disable : SslMode.require,
       ),
     );
