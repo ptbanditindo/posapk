@@ -1,5 +1,6 @@
 import '../core/dates.dart';
 import '../core/quantity.dart';
+import 'bengkel_profiles.dart';
 
 class Customer {
   const Customer({
@@ -53,7 +54,13 @@ class VehicleUnit {
   final String? noRangka;
   final String? noMesin;
   final int? kmTerakhir;
+
+  /// Kolom `tipe_radiator`: dipakai umum sebagai tipe/merek komponen yang
+  /// diservis (radiator, shockbreaker, kompresor AC, dll.). Nama kolom
+  /// dipertahankan demi kompatibilitas sinkronisasi.
   final String? tipeRadiator;
+
+  /// Kolom `label_radiator`: keterangan komponen (posisi, jumlah, dll.).
   final String? labelRadiator;
 
   String get displayLabel {
@@ -61,10 +68,10 @@ class VehicleUnit {
       if ((nopol ?? '').trim().isNotEmpty) nopol!.trim(),
       if ((merek ?? jenisMobil ?? '').trim().isNotEmpty)
         (merek ?? jenisMobil)!.trim(),
-      if ((tipe ?? labelRadiator ?? '').trim().isNotEmpty)
-        (tipe ?? labelRadiator)!.trim(),
+      if ((tipe ?? tipeRadiator ?? labelRadiator ?? '').trim().isNotEmpty)
+        (tipe ?? tipeRadiator ?? labelRadiator)!.trim(),
     ];
-    return parts.isEmpty ? unitType : parts.join(' · ');
+    return parts.isEmpty ? unitTypeInfoOf(unitType).label : parts.join(' · ');
   }
 
   factory VehicleUnit.fromRow(Map<String, Object?> row) => VehicleUnit(
@@ -97,6 +104,7 @@ class StockItem {
     this.desimal = 0,
     this.jumlahMilliOverride,
     this.intervalBulan = 0,
+    this.kategori,
   });
 
   final int id;
@@ -110,6 +118,9 @@ class StockItem {
   final int desimal;
   final int? jumlahMilliOverride;
   final int intervalBulan;
+
+  /// Kode jenis bengkel (lihat `bengkel_profiles.dart`); null berarti umum.
+  final String? kategori;
 
   int get jumlahMilli => jumlahMilliOverride ?? jumlah * 1000;
   double get jumlahValue => jumlahMilli / 1000;
@@ -131,6 +142,7 @@ class StockItem {
     desimal: row['desimal'] as int? ?? 0,
     jumlahMilliOverride: row['jumlah_milli'] as int?,
     intervalBulan: row['interval_servis_bulan'] as int? ?? 0,
+    kategori: row['kategori'] as String?,
   );
 }
 
@@ -141,6 +153,7 @@ class ServiceCatalog {
     required this.hargaCents,
     this.hargaModalCents = 0,
     this.intervalBulan = 0,
+    this.kategori,
   });
 
   final int id;
@@ -149,12 +162,16 @@ class ServiceCatalog {
   final int hargaModalCents;
   final int intervalBulan;
 
+  /// Kode jenis bengkel (lihat `bengkel_profiles.dart`); null berarti umum.
+  final String? kategori;
+
   factory ServiceCatalog.fromRow(Map<String, Object?> row) => ServiceCatalog(
     id: row['id'] as int,
     nama: row['nama'] as String,
     hargaCents: row['harga_jual'] as int? ?? 0,
     hargaModalCents: row['harga_modal'] as int? ?? 0,
     intervalBulan: row['interval_servis_bulan'] as int? ?? 0,
+    kategori: row['kategori'] as String?,
   );
 }
 

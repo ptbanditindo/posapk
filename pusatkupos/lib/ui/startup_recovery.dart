@@ -137,6 +137,7 @@ class _StartupRecoveryAppState extends State<StartupRecoveryApp> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Kata sandi cadangan'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -188,6 +189,7 @@ class _StartupRecoveryAppState extends State<StartupRecoveryApp> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
+          scrollable: true,
           title: const Text('Konfirmasi pemilik'),
           content: Column(
             mainAxisSize: MainAxisSize.min,

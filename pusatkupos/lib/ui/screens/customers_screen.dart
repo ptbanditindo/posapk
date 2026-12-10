@@ -4,9 +4,11 @@ import '../../core/money.dart';
 import '../../data/app_database.dart';
 import '../../data/feature_flags.dart';
 import '../../data/models.dart';
+import '../../data/store_settings.dart';
 import '../../state/app_state.dart';
 import '../../sync/sync_service.dart';
 import '../widgets.dart';
+import '../widgets/unit_form_dialog.dart';
 
 class CustomersScreen extends StatefulWidget {
   const CustomersScreen({super.key});
@@ -142,6 +144,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
           title: const Text('Gabung pelanggan'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -194,6 +197,12 @@ class _CustomersScreenState extends State<CustomersScreen> {
             SyncService.instance.enqueueCustomer(id, txn: txn),
         enqueueUnit: (txn, id) => SyncService.instance.enqueueUnit(id, txn: txn),
         enqueueNote: (txn, id) => SyncService.instance.enqueueNote(id, txn: txn),
+        enqueueEstimate: (txn, syncId) =>
+            SyncService.instance.enqueueEstimate(syncId, txn: txn),
+        enqueueWorkOrder: (txn, syncId) =>
+            SyncService.instance.enqueueWorkOrder(syncId, txn: txn),
+        enqueueOpeningBalance: (txn, syncId) =>
+            SyncService.instance.enqueueOpeningBalance(syncId, txn: txn),
       );
       AppState.instance.touch();
       _load();
@@ -529,9 +538,15 @@ class _UnitsSheetState extends State<_UnitsSheet> {
       showSnack(context, 'Peran ini tidak boleh menambah unit.', error: true);
       return;
     }
+    final settings = await StoreSettingsService.instance.read();
+    final customTypes = await AppDatabase.instance.listCustomUnitTypes();
+    if (!mounted) return;
     final input = await showDialog<UnitInput>(
       context: context,
-      builder: (_) => const _UnitDialog(),
+      builder: (_) => UnitFormDialog(
+        spesialisasi: settings?.spesialisasi ?? const [],
+        customTypes: customTypes,
+      ),
     );
     if (input == null) return;
     try {
@@ -541,8 +556,8 @@ class _UnitsSheetState extends State<_UnitsSheet> {
         nopol: input.nopol,
         jenisMobil: input.jenisMobil,
         tahunMobil: input.tahunMobil,
-        tipeRadiator: input.tipeRadiator,
-        labelRadiator: input.labelRadiator,
+        tipeRadiator: input.tipeKomponen,
+        labelRadiator: input.keteranganKomponen,
         enqueue: (txn, id) => SyncService.instance.enqueueUnit(id, txn: txn),
       );
       AppState.instance.touch();
@@ -636,161 +651,6 @@ class _UnitsSheetState extends State<_UnitsSheet> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class UnitInput {
-  const UnitInput({
-    required this.unitType,
-    this.nopol,
-    this.jenisMobil,
-    this.tahunMobil,
-    this.tipeRadiator,
-    this.labelRadiator,
-  });
-
-  final String unitType;
-  final String? nopol;
-  final String? jenisMobil;
-  final int? tahunMobil;
-  final String? tipeRadiator;
-  final String? labelRadiator;
-}
-
-class _UnitDialog extends StatefulWidget {
-  const _UnitDialog();
-
-  @override
-  State<_UnitDialog> createState() => _UnitDialogState();
-}
-
-class _UnitDialogState extends State<_UnitDialog> {
-  final _nopol = TextEditingController();
-  final _jenis = TextEditingController();
-  final _tahun = TextEditingController();
-  final _radiator = TextEditingController();
-  final _labelRadiator = TextEditingController();
-  String _type = 'MOBIL';
-
-  @override
-  void dispose() {
-    _nopol.dispose();
-    _jenis.dispose();
-    _tahun.dispose();
-    _radiator.dispose();
-    _labelRadiator.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Tambah unit'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DropdownButtonFormField<String>(
-              initialValue: _type,
-              decoration: const InputDecoration(
-                labelText: 'Jenis unit',
-                helperText: 'Pilih kendaraan atau barang yang diservis.',
-              ),
-              items: const [
-                DropdownMenuItem(value: 'MOBIL', child: Text('Mobil')),
-                DropdownMenuItem(
-                  value: 'MOTOR_LENGKAP',
-                  child: Text('Motor lengkap'),
-                ),
-                DropdownMenuItem(
-                  value: 'PART_MOBIL',
-                  child: Text('Part mobil'),
-                ),
-                DropdownMenuItem(
-                  value: 'PART_MOTOR',
-                  child: Text('Part motor'),
-                ),
-                DropdownMenuItem(
-                  value: 'RADIATOR_ONLY',
-                  child: Text('Radiator saja'),
-                ),
-                DropdownMenuItem(
-                  value: 'SPAREPART',
-                  child: Text('Sparepart'),
-                ),
-              ],
-              onChanged: (value) => setState(() => _type = value ?? 'MOBIL'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _nopol,
-              decoration: const InputDecoration(
-                labelText: 'Nomor polisi',
-                hintText: 'Contoh: B 1234 XYZ',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _jenis,
-              decoration: const InputDecoration(
-                labelText: 'Jenis kendaraan/barang',
-                hintText: 'Contoh: Honda Beat 2020',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _tahun,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Tahun',
-                hintText: 'Contoh: 2020',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _radiator,
-              decoration: const InputDecoration(
-                labelText: 'Tipe radiator',
-                hintText: 'Contoh: Denso',
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _labelRadiator,
-              decoration: const InputDecoration(
-                labelText: 'Label radiator (opsional)',
-                hintText: 'Contoh: Radiator depan',
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Batal'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(
-            context,
-            UnitInput(
-              unitType: _type,
-              nopol: _nopol.text.trim().isEmpty ? null : _nopol.text.trim(),
-              jenisMobil:
-                  _jenis.text.trim().isEmpty ? null : _jenis.text.trim(),
-              tahunMobil:
-                  int.tryParse(_tahun.text.trim()),
-              tipeRadiator:
-                  _radiator.text.trim().isEmpty ? null : _radiator.text.trim(),
-              labelRadiator: _labelRadiator.text.trim().isEmpty
-                  ? null
-                  : _labelRadiator.text.trim(),
-            ),
-          ),
-          child: const Text('Simpan unit'),
-        ),
-      ],
     );
   }
 }

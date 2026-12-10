@@ -23,7 +23,18 @@ class PusatkuApp extends StatelessWidget {
             return AnimatedBuilder(
               animation: Listenable.merge([RestoreLock.instance, AppState.instance]),
               builder: (context, _) {
-                final content = child ?? const SizedBox.shrink();
+                var content = child ?? const SizedBox.shrink();
+                if (AppState.instance.largeText) {
+                  final media = MediaQuery.of(context);
+                  content = MediaQuery(
+                    data: media.copyWith(
+                      textScaler: TextScaler.linear(
+                        media.textScaler.scale(1) * 1.25,
+                      ),
+                    ),
+                    child: content,
+                  );
+                }
                 final scene = AppState.instance.scene;
                 final busy = scene == AppScene.restoring ||
                     scene == AppScene.switchingStore;

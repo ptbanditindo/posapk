@@ -71,7 +71,8 @@ diizinkan untuk akunnya.
     PPN memperhitungkan retur.
   - Tutup buku bulanan menyimpan snapshot periode yang tidak ikut berubah saat
     data lama dikoreksi.
-- **Karyawan dan izin**
+- **Karyawan dan izin** (khusus premium; versi gratis tidak menampilkan menu
+  karyawan, pilihan mekanik, maupun pengaturan peran)
   - Akun karyawan memiliki peran dan izin eksplisit: void, retur, ubah harga
     jasa, ubah stok, stok masuk/keluar, opname, diskon, beri kredit, lihat/cetak
     laporan, backup, pembelian, bayar utang, bayar gaji, ubah supplier, dan
@@ -106,6 +107,14 @@ diizinkan untuk akunnya.
   - Nota dan dokumen diarsipkan ke layanan arsip dengan token indeks HMAC.
     Arsip adalah layanan tambahan untuk premium; kegagalan arsip tidak
     menggagalkan penjualan. Pencarian dan ekspor arsip tersedia dari aplikasi.
+
+- **Laporan crash**
+  - Error yang tidak tertangani dicatat otomatis (tanpa nama toko, pelanggan,
+    atau isi nota; nomor HP dan email disamarkan), disimpan lokal sampai 20
+    laporan, lalu dikirim ke relay (`POST /relay/crash`) bila aplikasi
+    terhubung ke server. Pemilik dapat mematikan pengiriman atau menyalin
+    laporan di Pengaturan > Tentang. Pengembang membaca laporan dengan
+    `dart run bin/relay.dart crashes`.
 
 ## Premium dan lisensi
 
@@ -233,6 +242,14 @@ Keterangan konfigurasi build:
   clear-text untuk relay localhost.
 
 ### Build release
+
+Sebelum build rilis, jalankan pemeriksaan otomatis dari folder `pusatkupos`.
+Skrip menolak rilis bila kunci lisensi masih contoh, kebijakan privasi kosong,
+keystore belum ada, atau ikon masih ikon bawaan Flutter:
+
+```bash
+bash tool/release_check.sh .env
+```
 
 Release tidak pernah memakai debug key. Buat `android/key.properties`:
 

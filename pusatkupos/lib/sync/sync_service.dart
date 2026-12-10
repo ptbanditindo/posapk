@@ -1529,6 +1529,7 @@ class SyncService {
         'stok_minimum': row['stok_minimum'],
         'satuan': row['satuan'] ?? 'pcs',
         'desimal': row['desimal'] ?? 0,
+        'kategori': row['kategori'],
         'deleted_at': row['deleted_at'],
       },
     );
@@ -1649,6 +1650,7 @@ class SyncService {
         'nama': row['nama'],
         'harga_jual': row['harga_jual'],
         'harga_modal': row['harga_modal'],
+        'kategori': row['kategori'],
         'interval_servis_bulan': row['interval_servis_bulan'] ?? 0,
         'created_at': row['created_at'],
         'deleted_at': row['deleted_at'],
@@ -1968,6 +1970,7 @@ class SyncService {
             (row['pajak_persen_bp'] as num?)?.toInt() ?? pajakPersenBpDefault,
         'pajak_penanggung':
             row['pajak_penanggung'] ?? pajakPenanggungPembeli,
+        'spesialisasi': decodeSpesialisasi(row['spesialisasi_json']),
         'updated_at': row['updated_at'],
       },
     );
@@ -4391,6 +4394,8 @@ class SyncService {
         'stok_minimum': stokMinimum,
         'satuan': payload['satuan'] ?? 'pcs',
         'desimal': payload['desimal'] ?? 0,
+        // Amplop lama (sebelum ada kategori) tidak menghapus kategori lokal.
+        if (payload.containsKey('kategori')) 'kategori': payload['kategori'],
         // Tombstone tidak boleh dibatalkan oleh amplop edit yang datang
         // belakangan; hanya amplop delete yang boleh menulis `deleted_at`.
         if (action == 'delete') 'deleted_at': payload['deleted_at'] ?? nowIso(),
@@ -4661,6 +4666,8 @@ class SyncService {
         'nama': payload['nama'] ?? '',
         'harga_jual': hargaJual,
         'harga_modal': hargaModal,
+        // Amplop lama (sebelum ada kategori) tidak menghapus kategori lokal.
+        if (payload.containsKey('kategori')) 'kategori': payload['kategori'],
         'interval_servis_bulan': payload['interval_servis_bulan'] ?? 0,
         'deleted_at':
             action == 'delete' ? (payload['deleted_at'] ?? nowIso()) : null,

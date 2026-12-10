@@ -667,6 +667,7 @@ class _OwnerViewerShellState extends State<OwnerViewerShell>
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: const Text('Kode hubungkan perangkat'),
           content: Column(
             mainAxisSize: MainAxisSize.min,

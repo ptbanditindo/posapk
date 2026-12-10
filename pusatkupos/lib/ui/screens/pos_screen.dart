@@ -7,6 +7,7 @@ import '../../core/money.dart';
 import '../../core/quantity.dart';
 import '../../data/account_service.dart';
 import '../../data/app_database.dart';
+import '../../data/bengkel_profiles.dart';
 import '../../data/employee_service.dart';
 import '../../data/feature_flags.dart';
 import '../../data/followup_service.dart';
@@ -20,6 +21,8 @@ import '../../state/app_state.dart';
 import '../../sync/sync_service.dart';
 import '../receipt_dialog.dart';
 import '../widgets.dart';
+import '../widgets/kategori_widgets.dart';
+import '../widgets/unit_form_dialog.dart';
 
 class PosScreen extends StatefulWidget {
   const PosScreen({super.key});
@@ -61,6 +64,9 @@ class _PosScreenState extends State<PosScreen> {
   bool _unitDitinggal = false;
   int _garansiDefaultBulan = 1;
   DateTime? _jatuhTempo;
+
+  /// "Uang pas": nominal bayar mengikuti total walau isi nota berubah.
+  bool _bayarPas = false;
 
   Operator? get _actor => AppState.instance.operator;
 
@@ -198,7 +204,18 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   int get _total => _pajak.totalCents;
-  int get _bayarCents => tryParseRupiahToCents(_bayar.text) ?? 0;
+  int get _bayarCents =>
+      _bayarPas ? _total : (tryParseRupiahToCents(_bayar.text) ?? 0);
+
+  bool get _unitRequired =>
+      FeatureFlagsService.instance.isEnabled(featureUnitKendaraan) &&
+      (_settings?.vehicleRequired ?? true) &&
+      _jenis != transactionJualSparepart;
+
+  /// Pelanggan wajib bila unit wajib dipilih atau nota belum lunas. Penjualan
+  /// lunas boleh memakai "Pelanggan umum".
+  bool get _customerRequired =>
+      _unitRequired || (_total - _bayarCents) > 0;
   bool get _bayarInvalid =>
       _bayar.text.trim().isNotEmpty &&
       tryParseRupiahToCents(_bayar.text) == null;
@@ -253,7 +270,10 @@ class _PosScreenState extends State<PosScreen> {
       _customers = customers;
       _stock = stock;
       _catalog = catalog;
-      _mechanics = accounts
+      // Pilihan mekanik hanya untuk premium (versi gratis tanpa karyawan).
+      _mechanics = !AppState.instance.premium
+          ? const []
+          : accounts
           .where(
             (account) =>
                 account['aktif'] == 1 &&
@@ -340,9 +360,14 @@ class _PosScreenState extends State<PosScreen> {
       showSnack(context, 'Pilih pelanggan terlebih dahulu.', error: true);
       return;
     }
-    final input = await showDialog<_QuickUnit>(
+    final customTypes = await AppDatabase.instance.listCustomUnitTypes();
+    if (!mounted) return;
+    final input = await showDialog<UnitInput>(
       context: context,
-      builder: (_) => const _QuickUnitDialog(),
+      builder: (_) => UnitFormDialog(
+        spesialisasi: _settings?.spesialisasi ?? const [],
+        customTypes: customTypes,
+      ),
     );
     if (input == null) return;
     final id = await AppDatabase.instance.addUnit(
@@ -351,6 +376,8 @@ class _PosScreenState extends State<PosScreen> {
       nopol: input.nopol,
       jenisMobil: input.jenisMobil,
       tahunMobil: input.tahunMobil,
+      tipeRadiator: input.tipeKomponen,
+      labelRadiator: input.keteranganKomponen,
       enqueue: (txn, unitId) =>
           SyncService.instance.enqueueUnit(unitId, txn: txn),
     );
@@ -368,11 +395,46 @@ class _PosScreenState extends State<PosScreen> {
       );
       return;
     }
-    final job = await showDialog<JobDraft>(
+    final result = await showDialog<_JobResult>(
       context: context,
-      builder: (_) => _JobDialog(catalog: _catalog),
+      builder: (_) => _JobDialog(
+        catalog: _catalog,
+        canSaveToCatalog: AppState.instance.isOwner,
+      ),
     );
-    if (job == null) return;
+    if (result == null) return;
+    var job = result.job;
+    if (result.saveToCatalog) {
+      try {
+        final jasaId = await AppDatabase.instance.saveCatalog(
+          nama: job.deskripsi,
+          hargaCents: job.hargaCents,
+          actor: AppState.instance.operator,
+          enqueue: (txn, id) =>
+              SyncService.instance.enqueueCatalog(id, txn: txn),
+        );
+        job = JobDraft(
+          deskripsi: job.deskripsi,
+          jumlah: job.jumlah,
+          hargaCents: job.hargaCents,
+          jasaId: jasaId,
+          hargaTerdaftarCents: job.hargaCents,
+        );
+        final catalog = await AppDatabase.instance.listCatalog();
+        if (mounted) setState(() => _catalog = catalog);
+        AppState.instance.touch();
+      } catch (error) {
+        if (mounted) {
+          showSnack(
+            context,
+            'Jasa dimasukkan ke nota, tetapi gagal disimpan ke daftar: '
+            '$error',
+            error: true,
+          );
+        }
+      }
+    }
+    if (!mounted) return;
     setState(() => _jobs.add(job));
   }
 
@@ -385,26 +447,55 @@ class _PosScreenState extends State<PosScreen> {
       );
       return;
     }
-    if (_stock.isEmpty) {
-      showSnack(context, 'Belum ada sparepart. Tambahkan di menu Stok.',
-          error: true);
+    final canCreate = AppState.instance.isOwner;
+    if (_stock.isEmpty && !canCreate) {
+      showSnack(
+        context,
+        'Belum ada sparepart. Minta pemilik menambahkan barang di menu Stok.',
+        error: true,
+      );
       return;
     }
     final part = await showDialog<PartDraft>(
       context: context,
-      builder: (_) => _PartDialog(stock: _stock),
+      builder: (_) => _PartDialog(
+        stock: _stock,
+        onCreateItem: canCreate ? _createStockItem : null,
+      ),
     );
     if (part == null) return;
     if (!mounted) return;
+    // Barang sama dengan harga sama digabung; harga berbeda (nego) dibuat
+    // baris terpisah agar harga yang disepakati tidak hilang.
     final index = _parts.indexWhere(
-      (item) => item.stockItemId == part.stockItemId,
+      (item) =>
+          item.stockItemId == part.stockItemId &&
+          item.hargaCents == part.hargaCents,
     );
     if (index < 0) {
+      final sudahDiambil = _parts
+          .where((item) => item.stockItemId == part.stockItemId)
+          .fold<int>(0, (sum, item) => sum + item.qtyMilli);
+      final stockItem =
+          _stock.where((item) => item.id == part.stockItemId).firstOrNull;
+      if (stockItem != null &&
+          sudahDiambil + part.qtyMilli > stockItem.jumlahMilli) {
+        showSnack(
+          context,
+          'Stok ${stockItem.nama} tidak cukup. Tersisa ${stockItem.jumlahLabel}.',
+          error: true,
+        );
+        return;
+      }
       setState(() => _parts.add(part));
       return;
     }
     final existing = _parts[index];
     final totalMilli = existing.qtyMilli + part.qtyMilli;
+    final semuaBaris = _parts
+            .where((item) => item.stockItemId == part.stockItemId)
+            .fold<int>(0, (sum, item) => sum + item.qtyMilli) +
+        part.qtyMilli;
     StockItem? stockItem;
     for (final item in _stock) {
       if (item.id == part.stockItemId) {
@@ -412,7 +503,7 @@ class _PosScreenState extends State<PosScreen> {
         break;
       }
     }
-    if (stockItem != null && totalMilli > stockItem.jumlahMilli) {
+    if (stockItem != null && semuaBaris > stockItem.jumlahMilli) {
       showSnack(
         context,
         'Stok ${stockItem.nama} tidak cukup. Tersisa ${stockItem.jumlahLabel}.',
@@ -431,8 +522,49 @@ class _PosScreenState extends State<PosScreen> {
         intervalBulan: existing.intervalBulan,
         syncId: existing.syncId,
         hargaTerdaftarCents: existing.hargaTerdaftarCents,
+        alasanDiskon: existing.alasanDiskon ?? part.alasanDiskon,
       );
     });
+  }
+
+  /// Pemilik dapat menambah barang yang belum terdaftar tanpa keluar dari
+  /// kasir. Barang dicatat dengan stok awal sesuai jumlah yang ada sekarang.
+  Future<StockItem?> _createStockItem() async {
+    final input = await showDialog<_QuickStockInput>(
+      context: context,
+      builder: (_) => _QuickStockDialog(
+        spesialisasi: _settings?.spesialisasi ?? const [],
+      ),
+    );
+    if (input == null) return null;
+    try {
+      final db = AppDatabase.instance;
+      final id = await db.saveStockItem(
+        kode: await db.nextStockCode(),
+        nama: input.nama,
+        hargaModalCents: input.hargaModalCents,
+        hargaJualCents: input.hargaJualCents,
+        jumlah: input.jumlahMilli ~/ 1000,
+        jumlahMilli: input.jumlahMilli,
+        stokMinimum: 0,
+        satuan: input.satuan,
+        kategori: input.kategori,
+        alasan: 'Barang baru dari kasir',
+        actor: AppState.instance.operator,
+        enqueue: (txn, id) => SyncService.instance.enqueueStock(id, txn: txn),
+        enqueueMovement: (txn, movementId) =>
+            SyncService.instance.enqueueStockMovement(movementId, txn: txn),
+      );
+      final stock = await db.listStock();
+      if (mounted) setState(() => _stock = stock);
+      AppState.instance.touch();
+      return stock.where((item) => item.id == id).firstOrNull;
+    } catch (error) {
+      if (mounted) {
+        showSnack(context, 'Barang gagal disimpan: $error', error: true);
+      }
+      return null;
+    }
   }
 
   Future<void> _save() async {
@@ -446,15 +578,17 @@ class _PosScreenState extends State<PosScreen> {
       );
       return;
     }
-    if (_customerId == null) {
-      showSnack(context, 'Pilih pelanggan terlebih dahulu.', error: true);
+    if (_customerId == null && _customerRequired) {
+      showSnack(
+        context,
+        _unitRequired
+            ? 'Pilih pelanggan dan unitnya terlebih dahulu.'
+            : 'Nota belum lunas wajib memakai nama pelanggan.',
+        error: true,
+      );
       return;
     }
-    final unitRequired =
-        FeatureFlagsService.instance.isEnabled(featureUnitKendaraan) &&
-        (_settings?.vehicleRequired ?? true) &&
-        _jenis != transactionJualSparepart;
-    if (unitRequired && _unitId == null) {
+    if (_unitRequired && _unitId == null) {
       showSnack(context, 'Pilih unit kendaraan terlebih dahulu.', error: true);
       return;
     }
@@ -541,6 +675,17 @@ class _PosScreenState extends State<PosScreen> {
         );
         return;
       }
+      if (_jenis != transactionEstimasiSaja) {
+        final lanjut = await confirmAction(
+          context,
+          title: 'Nota belum lunas',
+          message: 'Pelanggan baru membayar ${formatRupiah(_bayarCents)}. '
+              'Sisa ${formatRupiah(sisa)} dicatat sebagai utang pelanggan '
+              'dengan batas bayar ${dateId.format(_jatuhTempo!)}.',
+          confirmLabel: 'Ya, catat utang',
+        );
+        if (!lanjut || !mounted) return;
+      }
     }
     if (_sparepartOnly && _jobs.isNotEmpty) {
       showSnack(
@@ -615,6 +760,7 @@ class _PosScreenState extends State<PosScreen> {
         _diskon.clear();
         _alasanDiskon.clear();
         _bayar.clear();
+        _bayarPas = false;
         _unitId = null;
         _mechanicIds.clear();
         _requestId = newSyncId();
@@ -763,6 +909,7 @@ class _PosScreenState extends State<PosScreen> {
         _diskon.clear();
         _alasanDiskon.clear();
         _bayar.clear();
+        _bayarPas = false;
         _unitId = null;
         _mechanicIds.clear();
         _requestId = newSyncId();
@@ -913,6 +1060,7 @@ class _PosScreenState extends State<PosScreen> {
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Nota tersimpan'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -987,550 +1135,621 @@ class _PosScreenState extends State<PosScreen> {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    return ListView(
-      padding: const EdgeInsets.all(16),
+    if (_bayarPas) {
+      final pas = formatRupiahInput(_total);
+      if (_bayar.text != pas) _bayar.text = pas;
+    }
+    return Column(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Kasir',
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-            ),
-            Text(
-              'Total ${formatRupiah(_total)}',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (_availableTypes.length > 1) ...[
-          SectionCard(
-            title: 'Jenis transaksi',
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final type in _availableTypes)
-                  ChoiceChip(
-                    label: Text(
-                      type == transactionJualSparepart
-                          ? 'Jual sparepart'
-                          : type == transactionEstimasiSaja
-                              ? 'Estimasi saja'
-                              : 'Servis langsung',
-                    ),
-                    selected: _jenis == type,
-                    onSelected: (_) => setState(() {
-                      _jenis = type;
-                      if (_sparepartOnly) _bergaransi = false;
-                    }),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        SectionCard(
-          title: 'Pelanggan dan unit',
-          subtitle:
-              'Pelanggan wajib dipilih. Unit dipakai untuk mencatat servis '
-              'kendaraan.',
-          child: Column(
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
             children: [
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonFormField<int>(
-                      initialValue: _customerId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Pelanggan',
-                        helperText: 'Pilih nama pelanggan yang membeli.',
-                      ),
-                      items: _customers
-                          .map(
-                            (customer) => DropdownMenuItem(
-                              value: customer.id,
-                              child: Text(
-                                '${customer.nama} · ${customer.nomorHp}',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) async {
-                        setState(() {
-                          _customerId = value;
-                          _unitId = null;
-                          _units = [];
-                        });
-                        if (value != null) {
-                          final units =
-                              await AppDatabase.instance.listUnits(value);
-                          if (mounted) setState(() => _units = units);
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (_canEditCustomers)
-                    IconButton.filledTonal(
-                      onPressed: _addCustomer,
-                      icon: const Icon(Icons.person_add_alt_1),
-                      tooltip: 'Pelanggan baru',
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<int>(
-                      initialValue: _unitId,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: (_settings?.vehicleRequired ?? true) &&
-                                !_sparepartOnly
-                            ? 'Unit kendaraan'
-                            : 'Unit kendaraan (opsional)',
-                        helperText: _units.isEmpty
-                            ? 'Pelanggan ini belum punya unit. Tekan tombol '
-                                  'sebelah kanan untuk menambah.'
-                            : 'Pilih kendaraan yang sedang diservis.',
-                      ),
-                      items: _units
-                          .map(
-                            (unit) => DropdownMenuItem(
-                              value: unit.id,
-                              child: Text(
-                                unit.displayLabel,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) => setState(() => _unitId = value),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (_canEditCustomers)
-                    IconButton.filledTonal(
-                      onPressed: _addUnit,
-                      icon: const Icon(Icons.add_road_outlined),
-                      tooltip: 'Unit baru',
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _keluhan,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Keluhan atau keterangan',
-                  hintText: 'Contoh: radiator bocor sejak kemarin',
-                  helperText:
-                      'Tulis keluhan pelanggan atau pekerjaan yang diminta.',
-                ),
-              ),
-              if (_mechanics.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'Mekanik yang mengerjakan (boleh lebih dari satu)',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: _mechanics
-                      .map(
-                        (row) => FilterChip(
-                          label: Text('${row['nama'] ?? row['username']}'),
-                          selected: _mechanicIds.contains(row['id']),
-                          onSelected: (selected) => setState(() {
-                            if (selected) {
-                              _mechanicIds.add(row['id'] as int);
-                            } else {
-                              _mechanicIds.remove(row['id'] as int);
-                            }
-                          }),
-                        ),
-                      )
-                      .toList(),
-                ),
-                if (_mechanicIds.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Align(
-                    alignment: Alignment.centerLeft,
                     child: Text(
-                      'Perkiraan komisi: ${formatRupiah(_estimatedCommission)}',
-                      style: Theme.of(context).textTheme.bodySmall,
+                      'Kasir',
+                      style: Theme.of(context)
+                          .textTheme
+                          .headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                  ),
-                ],
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        SectionCard(
-          title: 'Jasa',
-          trailing: TextButton.icon(
-            onPressed: _addJob,
-            icon: const Icon(Icons.add),
-            label: const Text('Tambah'),
-          ),
-          child: _jobs.isEmpty
-              ? const Text(
-                  'Belum ada jasa. Tekan Tambah untuk mencatat pekerjaan.',
-                )
-              : Column(
-                  children: [
-                    for (var i = 0; i < _jobs.length; i++)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_jobs[i].deskripsi),
-                        subtitle: Text(
-                          _jobs[i].hargaTerdaftarCents > 0 &&
-                                  _jobs[i].hargaTerdaftarCents !=
-                                      _jobs[i].hargaCents
-                              ? '${_jobs[i].jumlah} × '
-                                  '${formatRupiah(_jobs[i].hargaCents)} · '
-                                  'acuan '
-                                  '${formatRupiah(_jobs[i].hargaTerdaftarCents)}'
-                              : '${_jobs[i].jumlah} × '
-                                  '${formatRupiah(_jobs[i].hargaCents)}',
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(formatRupiah(_jobs[i].subtotalCents)),
-                            IconButton(
-                              onPressed: () =>
-                                  setState(() => _jobs.removeAt(i)),
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-        ),
-        const SizedBox(height: 12),
-        SectionCard(
-          title: 'Sparepart',
-          trailing: TextButton.icon(
-            onPressed: _addPart,
-            icon: const Icon(Icons.add),
-            label: const Text('Tambah'),
-          ),
-          child: _parts.isEmpty
-              ? const Text(
-                  'Belum ada sparepart. Tekan Tambah untuk mengambil dari stok.',
-                )
-              : Column(
-                  children: [
-                    for (var i = 0; i < _parts.length; i++)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(_parts[i].nama),
-                        subtitle: Text(
-                          _parts[i].hargaTerdaftarCents > 0 &&
-                                  _parts[i].hargaTerdaftarCents !=
-                                      _parts[i].hargaCents
-                              ? '${_parts[i].qtyLabel} × '
-                                  '${formatRupiah(_parts[i].hargaCents)} · '
-                                  'acuan '
-                                  '${formatRupiah(_parts[i].hargaTerdaftarCents)}'
-                              : '${_parts[i].qtyLabel} × '
-                                  '${formatRupiah(_parts[i].hargaCents)}',
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(formatRupiah(_parts[i].subtotalCents)),
-                            IconButton(
-                              onPressed: () =>
-                                  setState(() => _parts.removeAt(i)),
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-        ),
-        const SizedBox(height: 12),
-        SectionCard(
-          title: 'Garansi dan unit',
-          child: Column(
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Unit ditinggal di bengkel'),
-                subtitle: const Text(
-                  'Aktifkan bila kendaraan belum diambil; masuk daftar '
-                  'kendaraan selesai di menu Tindak lanjut.',
-                ),
-                value: _unitDitinggal,
-                onChanged: (value) => setState(() => _unitDitinggal = value),
-              ),
-              if (!_sparepartOnly) ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Garansi servis'),
-                  value: _bergaransi,
-                  onChanged: (value) => setState(() => _bergaransi = value),
-                ),
-                if (_bergaransi)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _garansiBulan,
-                          keyboardType: TextInputType.number,
-                          onChanged: (_) => _garansiEdited = true,
-                          decoration: const InputDecoration(
-                            labelText: 'Garansi (bulan)',
-                            hintText: 'Contoh: 1',
-                            helperText: '1 bulan = 30 hari',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: _garansiCatatan,
-                          decoration: const InputDecoration(
-                            labelText: 'Syarat garansi (opsional)',
-                            hintText: 'Contoh: tidak berlaku untuk kecelakaan',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-              ] else ...[
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Garansi barang'),
-                  value: _garansiBarang,
-                  onChanged: (value) => setState(() => _garansiBarang = value),
-                ),
-                if (_garansiBarang)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _garansiBarangNilai,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Durasi garansi',
-                            hintText: 'Contoh: 7',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _garansiBarangSatuan,
-                          decoration: const InputDecoration(labelText: 'Satuan'),
-                          items: const [
-                            DropdownMenuItem(
-                              value: 'HARI',
-                              child: Text('Hari'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'BULAN',
-                              child: Text('Bulan'),
-                            ),
-                          ],
-                          onChanged: (value) => setState(
-                            () => _garansiBarangSatuan = value ?? 'HARI',
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        SectionCard(
-          title: 'Pembayaran',
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _diskon,
-                      enabled: _canDiscount,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Diskon (Rp)',
-                        hintText: 'Contoh: 5000',
-                        errorText: _diskonInvalid
-                            ? 'Format tidak valid'
-                            : _diskonMelebihiTotal
-                            ? 'Maks. ${formatRupiah(_bruto)}'
-                            : _diskonMelebihiMargin
-                            ? 'Maks. ${formatRupiah(_maxDiscountCents)}'
-                            : null,
-                        helperText: AppState.instance.isOwner
-                            ? null
-                            : 'Maks. ${formatRupiah(_maxDiscountCents)} '
-                                  '(selisih modal)',
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _metode,
-                      decoration: const InputDecoration(
-                        labelText: 'Cara bayar',
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'CASH', child: Text('Tunai')),
-                        DropdownMenuItem(
-                          value: 'TRANSFER',
-                          child: Text('Transfer'),
-                        ),
-                      ],
-                      onChanged: (value) =>
-                          setState(() => _metode = value ?? 'CASH'),
-                    ),
-                  ),
-                ],
-              ),
-              if (_alasanWajib) ...[
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _alasanDiskon,
-                  decoration: const InputDecoration(
-                    labelText: 'Alasan negosiasi/diskon (wajib)',
-                    hintText: 'Contoh: pelanggan langganan',
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _bayar,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Dibayar (Rp)',
-                        hintText: 'Contoh: 150000',
-                        errorText: _bayarInvalid ? 'Format tidak valid' : null,
-                        helperText:
-                            'Kosongkan bila pelanggan belum membayar.',
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () {
-                      _bayar.text = formatRupiahInput(_total);
-                      setState(() {});
-                    },
-                    child: const Text('Bayar penuh'),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
-              _summaryRow('Jasa', _biayaJasa),
-              _summaryRow('Sparepart', _totalPart),
-              _summaryRow('Diskon', -_diskonCents),
-              if (_pajak.active) ...[
-                _summaryRow('DPP', _pajak.dppCents),
-                _summaryRow(
-                  _pajak.penanggung == pajakPenanggungBengkel
-                      ? 'PPN ditanggung bengkel'
-                      : 'PPN ${formatPersenBp(_pajak.persenBp)}',
-                  _pajak.pajakCents,
-                ),
-              ],
-              const Divider(),
-              _summaryRow('Total', _total, bold: true),
-              _summaryRow(
-                'Kembalian',
-                _metode == 'CASH' && _total > 0 && _bayarCents > _total
-                    ? _bayarCents - _total
-                    : 0,
-              ),
-              _summaryRow(
-                'Sisa belum dibayar',
-                (_total - _bayarCents).clamp(0, _total).toInt(),
-              ),
-              if ((_total - _bayarCents) > 0) ...[
-                const SizedBox(height: 8),
-                InkWell(
-                  onTap: _pickJatuhTempo,
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Jatuh tempo (wajib)',
-                      helperText:
-                          'Tanggal terakhir pelanggan harus melunasi sisa.',
-                      suffixIcon: Icon(Icons.event_outlined),
-                    ),
-                    child: Text(
-                      _jatuhTempo == null
-                          ? 'Belum ditentukan'
-                          : dateId.format(_jatuhTempo!),
-                    ),
+              if (_availableTypes.length > 1) ...[
+                SectionCard(
+                  title: 'Jenis transaksi',
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final type in _availableTypes)
+                        ChoiceChip(
+                          label: Text(
+                            type == transactionJualSparepart
+                                ? 'Jual sparepart'
+                                : type == transactionEstimasiSaja
+                                    ? 'Estimasi saja'
+                                    : 'Servis langsung',
+                          ),
+                          selected: _jenis == type,
+                          onSelected: (_) => setState(() {
+                            _jenis = type;
+                            if (_sparepartOnly) _bergaransi = false;
+                          }),
+                        ),
+                    ],
                   ),
                 ),
-                if (!AppState.instance.isOwner && !_canCredit)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      'Peran ini tidak berhak memberi kredit.',
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                const SizedBox(height: 12),
+              ],
+              SectionCard(
+                title: 'Pelanggan dan unit',
+                subtitle: _customerRequired
+                    ? 'Pilih pelanggan, lalu kendaraan atau barang yang diservis.'
+                    : 'Boleh tanpa nama bila langsung lunas (pelanggan umum).',
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            initialValue: _customerId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Pelanggan',
+                              helperText: 'Tekan tombol di kanan untuk pelanggan '
+                                  'baru.',
+                            ),
+                            items: [
+                              if (!_customerRequired)
+                                const DropdownMenuItem<int>(
+                                  value: null,
+                                  child: Text('Pelanggan umum (tanpa nama)'),
+                                ),
+                              ..._customers.map(
+                                (customer) => DropdownMenuItem(
+                                  value: customer.id,
+                                  child: Text(
+                                    '${customer.nama} · ${customer.nomorHp}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (value) async {
+                              setState(() {
+                                _customerId = value;
+                                _unitId = null;
+                                _units = [];
+                              });
+                              if (value != null) {
+                                final units =
+                                    await AppDatabase.instance.listUnits(value);
+                                if (mounted) setState(() => _units = units);
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (_canEditCustomers)
+                          IconButton.filledTonal(
+                            onPressed: _addCustomer,
+                            icon: const Icon(Icons.person_add_alt_1),
+                            tooltip: 'Pelanggan baru',
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<int>(
+                            initialValue: _unitId,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: (_settings?.vehicleRequired ?? true) &&
+                                      !_sparepartOnly
+                                  ? 'Unit kendaraan'
+                                  : 'Unit kendaraan (opsional)',
+                              helperText: _units.isEmpty
+                                  ? 'Pelanggan ini belum punya unit. Tekan tombol '
+                                        'sebelah kanan untuk menambah.'
+                                  : 'Pilih kendaraan yang sedang diservis.',
+                            ),
+                            items: _units
+                                .map(
+                                  (unit) => DropdownMenuItem(
+                                    value: unit.id,
+                                    child: Text(
+                                      unit.displayLabel,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (value) => setState(() => _unitId = value),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (_canEditCustomers)
+                          IconButton.filledTonal(
+                            onPressed: _addUnit,
+                            icon: const Icon(Icons.add_road_outlined),
+                            tooltip: 'Unit baru',
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _keluhan,
+                      maxLines: 2,
+                      decoration: InputDecoration(
+                        labelText: 'Keluhan atau keterangan',
+                        hintText: contohKeluhanFor(
+                          _settings?.spesialisasi ?? const [],
+                        ),
+                        helperText:
+                            'Tulis keluhan pelanggan atau pekerjaan yang diminta.',
                       ),
                     ),
-                  ),
-              ],
+                    if (_mechanics.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Mekanik yang mengerjakan (boleh lebih dari satu)',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: _mechanics
+                            .map(
+                              (row) => FilterChip(
+                                label: Text('${row['nama'] ?? row['username']}'),
+                                selected: _mechanicIds.contains(row['id']),
+                                onSelected: (selected) => setState(() {
+                                  if (selected) {
+                                    _mechanicIds.add(row['id'] as int);
+                                  } else {
+                                    _mechanicIds.remove(row['id'] as int);
+                                  }
+                                }),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                      if (_mechanicIds.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Perkiraan komisi: ${formatRupiah(_estimatedCommission)}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SectionCard(
+                title: 'Jasa',
+                trailing: TextButton.icon(
+                  onPressed: _addJob,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Tambah'),
+                ),
+                child: _jobs.isEmpty
+                    ? const Text(
+                        'Belum ada jasa. Tekan Tambah untuk mencatat pekerjaan.',
+                      )
+                    : Column(
+                        children: [
+                          for (var i = 0; i < _jobs.length; i++)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(_jobs[i].deskripsi),
+                              subtitle: Text(
+                                _jobs[i].hargaTerdaftarCents > 0 &&
+                                        _jobs[i].hargaTerdaftarCents !=
+                                            _jobs[i].hargaCents
+                                    ? '${_jobs[i].jumlah} × '
+                                        '${formatRupiah(_jobs[i].hargaCents)} · '
+                                        'acuan '
+                                        '${formatRupiah(_jobs[i].hargaTerdaftarCents)}'
+                                    : '${_jobs[i].jumlah} × '
+                                        '${formatRupiah(_jobs[i].hargaCents)}',
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(formatRupiah(_jobs[i].subtotalCents)),
+                                  IconButton(
+                                    onPressed: () =>
+                                        setState(() => _jobs.removeAt(i)),
+                                    icon: const Icon(Icons.close),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+              const SizedBox(height: 12),
+              SectionCard(
+                title: 'Sparepart',
+                trailing: TextButton.icon(
+                  onPressed: _addPart,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Tambah'),
+                ),
+                child: _parts.isEmpty
+                    ? const Text(
+                        'Belum ada sparepart. Tekan Tambah untuk mengambil dari stok.',
+                      )
+                    : Column(
+                        children: [
+                          for (var i = 0; i < _parts.length; i++)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(_parts[i].nama),
+                              subtitle: Text(
+                                _parts[i].hargaTerdaftarCents > 0 &&
+                                        _parts[i].hargaTerdaftarCents !=
+                                            _parts[i].hargaCents
+                                    ? '${_parts[i].qtyLabel} × '
+                                        '${formatRupiah(_parts[i].hargaCents)} · '
+                                        'acuan '
+                                        '${formatRupiah(_parts[i].hargaTerdaftarCents)}'
+                                    : '${_parts[i].qtyLabel} × '
+                                        '${formatRupiah(_parts[i].hargaCents)}',
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(formatRupiah(_parts[i].subtotalCents)),
+                                  IconButton(
+                                    onPressed: () =>
+                                        setState(() => _parts.removeAt(i)),
+                                    icon: const Icon(Icons.close),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+              const SizedBox(height: 12),
+              SectionCard(
+                title: 'Garansi dan unit',
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Unit ditinggal di bengkel'),
+                      subtitle: const Text(
+                        'Aktifkan bila kendaraan belum diambil; masuk daftar '
+                        'kendaraan selesai di menu Tindak lanjut.',
+                      ),
+                      value: _unitDitinggal,
+                      onChanged: (value) => setState(() => _unitDitinggal = value),
+                    ),
+                    if (!_sparepartOnly) ...[
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Garansi servis'),
+                        value: _bergaransi,
+                        onChanged: (value) => setState(() => _bergaransi = value),
+                      ),
+                      if (_bergaransi)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _garansiBulan,
+                                keyboardType: TextInputType.number,
+                                onChanged: (_) => _garansiEdited = true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Garansi (bulan)',
+                                  hintText: 'Contoh: 1',
+                                  helperText: '1 bulan = 30 hari',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: TextField(
+                                controller: _garansiCatatan,
+                                decoration: const InputDecoration(
+                                  labelText: 'Syarat garansi (opsional)',
+                                  hintText: 'Contoh: tidak berlaku untuk kecelakaan',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                    ] else ...[
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Garansi barang'),
+                        value: _garansiBarang,
+                        onChanged: (value) => setState(() => _garansiBarang = value),
+                      ),
+                      if (_garansiBarang)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _garansiBarangNilai,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Durasi garansi',
+                                  hintText: 'Contoh: 7',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                initialValue: _garansiBarangSatuan,
+                                isExpanded: true,
+                                decoration: const InputDecoration(labelText: 'Satuan'),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'HARI',
+                                    child: Text('Hari'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'BULAN',
+                                    child: Text('Bulan'),
+                                  ),
+                                ],
+                                onChanged: (value) => setState(
+                                  () => _garansiBarangSatuan = value ?? 'HARI',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SectionCard(
+                title: 'Pembayaran',
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _diskon,
+                            enabled: _canDiscount,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: 'Diskon (Rp)',
+                              hintText: 'Contoh: 5000',
+                              errorText: _diskonInvalid
+                                  ? 'Format tidak valid'
+                                  : _diskonMelebihiTotal
+                                  ? 'Maks. ${formatRupiah(_bruto)}'
+                                  : _diskonMelebihiMargin
+                                  ? 'Maks. ${formatRupiah(_maxDiscountCents)}'
+                                  : null,
+                              helperText: AppState.instance.isOwner
+                                  ? null
+                                  : 'Maks. ${formatRupiah(_maxDiscountCents)} '
+                                        '(selisih modal)',
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _metode,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Cara bayar',
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: 'CASH', child: Text('Tunai')),
+                              DropdownMenuItem(
+                                value: 'TRANSFER',
+                                child: Text('Transfer'),
+                              ),
+                            ],
+                            onChanged: (value) =>
+                                setState(() => _metode = value ?? 'CASH'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_alasanWajib) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _alasanDiskon,
+                        decoration: const InputDecoration(
+                          labelText: 'Alasan negosiasi/diskon (wajib)',
+                          hintText: 'Contoh: pelanggan langganan',
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _bayar,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: 'Uang diterima (Rp)',
+                              hintText: 'Contoh: 150000',
+                              errorText: _bayarInvalid ? 'Format tidak valid' : null,
+                              helperText: _bayarPas
+                                  ? 'Uang pas: mengikuti total.'
+                                  : 'Kosongkan bila pelanggan belum membayar.',
+                            ),
+                            onChanged: (_) => setState(() => _bayarPas = false),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: () => setState(() {
+                            _bayarPas = true;
+                            _bayar.text = formatRupiahInput(_total);
+                          }),
+                          child: const Text('Uang pas'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _summaryRow('Jasa', _biayaJasa),
+                    _summaryRow('Sparepart', _totalPart),
+                    _summaryRow('Diskon', -_diskonCents),
+                    if (_pajak.active) ...[
+                      _summaryRow('DPP', _pajak.dppCents),
+                      _summaryRow(
+                        _pajak.penanggung == pajakPenanggungBengkel
+                            ? 'PPN ditanggung bengkel'
+                            : 'PPN ${formatPersenBp(_pajak.persenBp)}',
+                        _pajak.pajakCents,
+                      ),
+                    ],
+                    const Divider(),
+                    _summaryRow('Total', _total, bold: true),
+                    _summaryRow(
+                      'Kembalian',
+                      _metode == 'CASH' && _total > 0 && _bayarCents > _total
+                          ? _bayarCents - _total
+                          : 0,
+                    ),
+                    _summaryRow(
+                      'Sisa belum dibayar',
+                      (_total - _bayarCents).clamp(0, _total).toInt(),
+                    ),
+                    if ((_total - _bayarCents) > 0) ...[
+                      const SizedBox(height: 8),
+                      InkWell(
+                        onTap: _pickJatuhTempo,
+                        child: InputDecorator(
+                          decoration: const InputDecoration(
+                            labelText: 'Jatuh tempo (wajib)',
+                            helperText:
+                                'Tanggal terakhir pelanggan harus melunasi sisa.',
+                            suffixIcon: Icon(Icons.event_outlined),
+                          ),
+                          child: Text(
+                            _jatuhTempo == null
+                                ? 'Belum ditentukan'
+                                : dateId.format(_jatuhTempo!),
+                          ),
+                        ),
+                      ),
+                      if (!AppState.instance.isOwner && !_canCredit)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            'Peran ini tidak berhak memberi kredit.',
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 24),
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _saving || !_canSave ? null : _save,
-          icon: _saving
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.save_outlined),
-          label: Text(
-            _saving
-                ? 'Menyimpan...'
-                : _jenis == transactionEstimasiSaja
-                ? 'Simpan estimasi'
-                : 'Simpan nota',
+        _bottomBar(context),
+      ],
+    );
+  }
+
+  /// Total dan tombol simpan selalu terlihat di bawah layar.
+  Widget _bottomBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final sisa = (_total - _bayarCents).clamp(0, _total).toInt();
+    final kembalian =
+        _metode == 'CASH' && _total > 0 && _bayarCents > _total
+            ? _bayarCents - _total
+            : 0;
+    return Material(
+      elevation: 6,
+      color: theme.colorScheme.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Total', style: theme.textTheme.bodyMedium),
+                    Text(
+                      formatRupiah(_total),
+                      style: theme.textTheme.headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    if (_jenis != transactionEstimasiSaja &&
+                        (kembalian > 0 || (_total > 0 && sisa > 0)))
+                      Text(
+                        kembalian > 0
+                            ? 'Kembalian ${formatRupiah(kembalian)}'
+                            : 'Belum dibayar ${formatRupiah(sisa)}',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: kembalian > 0
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.error,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(150, 56),
+                  textStyle: theme.textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                onPressed: _saving || !_canSave ? null : _save,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check),
+                label: Text(
+                  _saving
+                      ? 'Menyimpan...'
+                      : _jenis == transactionEstimasiSaja
+                      ? 'Simpan estimasi'
+                      : 'Simpan nota',
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 24),
-      ],
+      ),
     );
   }
 
@@ -1581,6 +1800,7 @@ class _QuickCustomerDialogState extends State<_QuickCustomerDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: const Text('Pelanggan baru'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1636,125 +1856,20 @@ class _QuickCustomerDialogState extends State<_QuickCustomerDialog> {
   }
 }
 
-class _QuickUnit {
-  const _QuickUnit({
-    required this.unitType,
-    this.nopol,
-    this.jenisMobil,
-    this.tahunMobil,
-  });
+class _JobResult {
+  const _JobResult(this.job, {this.saveToCatalog = false});
 
-  final String unitType;
-  final String? nopol;
-  final String? jenisMobil;
-  final int? tahunMobil;
-}
+  final JobDraft job;
 
-class _QuickUnitDialog extends StatefulWidget {
-  const _QuickUnitDialog();
-
-  @override
-  State<_QuickUnitDialog> createState() => _QuickUnitDialogState();
-}
-
-class _QuickUnitDialogState extends State<_QuickUnitDialog> {
-  final _nopol = TextEditingController();
-  final _jenis = TextEditingController();
-  final _tahun = TextEditingController();
-  String _type = 'MOBIL';
-
-  @override
-  void dispose() {
-    _nopol.dispose();
-    _jenis.dispose();
-    _tahun.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Unit baru'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DropdownButtonFormField<String>(
-            initialValue: _type,
-            decoration: const InputDecoration(
-              labelText: 'Jenis unit',
-              helperText: 'Pilih kendaraan atau barang yang diservis.',
-            ),
-            items: const [
-              DropdownMenuItem(value: 'MOBIL', child: Text('Mobil')),
-              DropdownMenuItem(
-                value: 'MOTOR_LENGKAP',
-                child: Text('Motor lengkap'),
-              ),
-              DropdownMenuItem(
-                value: 'RADIATOR_ONLY',
-                child: Text('Radiator saja'),
-              ),
-              DropdownMenuItem(
-                value: 'SPAREPART',
-                child: Text('Sparepart'),
-              ),
-            ],
-            onChanged: (value) => setState(() => _type = value ?? 'MOBIL'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _nopol,
-            decoration: const InputDecoration(
-              labelText: 'Nomor polisi',
-              hintText: 'Contoh: B 1234 XYZ',
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _jenis,
-            decoration: const InputDecoration(
-              labelText: 'Jenis kendaraan',
-              hintText: 'Contoh: Honda Beat 2020',
-            ),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _tahun,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Tahun',
-              hintText: 'Contoh: 2020',
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Batal'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(
-            context,
-            _QuickUnit(
-              unitType: _type,
-              nopol: _nopol.text.trim().isEmpty ? null : _nopol.text.trim(),
-              jenisMobil:
-                  _jenis.text.trim().isEmpty ? null : _jenis.text.trim(),
-              tahunMobil: int.tryParse(_tahun.text.trim()),
-            ),
-          ),
-          child: const Text('Simpan unit'),
-        ),
-      ],
-    );
-  }
+  /// Jasa yang diketik sendiri disimpan juga ke daftar tarif.
+  final bool saveToCatalog;
 }
 
 class _JobDialog extends StatefulWidget {
-  const _JobDialog({required this.catalog});
+  const _JobDialog({required this.catalog, this.canSaveToCatalog = false});
 
   final List<ServiceCatalog> catalog;
+  final bool canSaveToCatalog;
 
   @override
   State<_JobDialog> createState() => _JobDialogState();
@@ -1763,46 +1878,112 @@ class _JobDialog extends StatefulWidget {
 class _JobDialogState extends State<_JobDialog> {
   final _desc = TextEditingController();
   final _qty = TextEditingController(text: '1');
-  final _acuan = TextEditingController();
   final _harga = TextEditingController();
   final _alasan = TextEditingController();
   int? _catalogId;
+  String _kategori = kategoriSemua;
+  bool _saveToCatalog = false;
   String? _error;
 
-  int? get _acuanCents => tryParseRupiahToCents(_acuan.text);
+  ServiceCatalog? get _selected =>
+      widget.catalog.where((item) => item.id == _catalogId).firstOrNull;
   int? get _hargaCents => tryParseRupiahToCents(_harga.text);
-  bool get _nego {
-    final acuan = _acuanCents;
+
+  /// Harga di bawah tarif daftar, atau gratis: alasan wajib.
+  bool get _butuhAlasan {
     final harga = _hargaCents;
-    return acuan != null && harga != null && harga < acuan;
+    if (harga == null) return false;
+    if (harga == 0) return true;
+    final item = _selected;
+    return item != null && harga < item.hargaCents;
   }
+
+  List<ServiceCatalog> get _filteredCatalog => widget.catalog
+      .where(
+        (item) =>
+            item.id == _catalogId || kategoriMatches(item.kategori, _kategori),
+      )
+      .toList();
 
   @override
   void dispose() {
     _desc.dispose();
     _qty.dispose();
-    _acuan.dispose();
     _harga.dispose();
     _alasan.dispose();
     super.dispose();
   }
 
+  void _submit() {
+    final desc = _desc.text.trim();
+    final qty = int.tryParse(_qty.text.trim()) ?? 0;
+    final harga = _hargaCents;
+    final item = _selected;
+    String? error;
+    if (desc.isEmpty) {
+      error = 'Tulis nama pekerjaan, contoh: Ganti shockbreaker.';
+    } else if (qty < 1) {
+      error = 'Jumlah minimal 1.';
+    } else if (harga == null || harga < 0) {
+      error = 'Isi harga dengan angka, contoh 50000.';
+    } else if (item != null && harga > item.hargaCents) {
+      error = 'Harga tidak boleh melebihi tarif ${formatRupiah(item.hargaCents)}.';
+    } else if (_butuhAlasan && _alasan.text.trim().isEmpty) {
+      error = harga == 0
+          ? 'Jasa gratis. Tulis alasannya.'
+          : 'Harga di bawah tarif. Tulis alasannya.';
+    } else if (_saveToCatalog && harga == 0) {
+      error = 'Jasa gratis tidak bisa disimpan ke daftar jasa.';
+    }
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+    Navigator.pop(
+      context,
+      _JobResult(
+        JobDraft(
+          deskripsi: desc,
+          jumlah: qty,
+          hargaCents: harga!,
+          jasaId: _catalogId,
+          modalCents: item?.hargaModalCents ?? 0,
+          intervalBulan: item?.intervalBulan ?? 0,
+          hargaTerdaftarCents: item?.hargaCents ?? harga,
+          alasanDiskon: _butuhAlasan ? _alasan.text.trim() : null,
+        ),
+        saveToCatalog: item == null && _saveToCatalog,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final selected = _selected;
     return AlertDialog(
+      scrollable: true,
       title: const Text('Tambah jasa'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.catalog.isNotEmpty) ...[
+            KategoriFilterChips(
+              values: widget.catalog.map((item) => item.kategori),
+              selected: _kategori,
+              onSelected: (value) => setState(() => _kategori = value),
+              padding: const EdgeInsets.only(bottom: 8),
+            ),
             DropdownButtonFormField<int>(
+              key: ValueKey('jasa-$_kategori'),
               initialValue: _catalogId,
               isExpanded: true,
               decoration: const InputDecoration(
-                labelText: 'Pilih dari daftar tarif',
-                helperText: 'Opsional. Isi sendiri bila jasa belum terdaftar.',
+                labelText: 'Pilih dari daftar jasa',
+                helperText: 'Atau langsung tulis nama pekerjaan di bawah.',
               ),
-              items: widget.catalog
+              items: _filteredCatalog
                   .map(
                     (item) => DropdownMenuItem(
                       value: item.id,
@@ -1819,9 +2000,9 @@ class _JobDialogState extends State<_JobDialog> {
                     .firstOrNull;
                 setState(() {
                   _catalogId = value;
+                  _error = null;
                   if (item != null) {
                     _desc.text = item.nama;
-                    _acuan.text = formatRupiahPlain(item.hargaCents);
                     _harga.text = formatRupiahPlain(item.hargaCents);
                   }
                 });
@@ -1831,223 +2012,33 @@ class _JobDialogState extends State<_JobDialog> {
           ],
           TextField(
             controller: _desc,
-            decoration: const InputDecoration(
-              labelText: 'Deskripsi pekerjaan',
-              hintText: 'Contoh: ganti oli mesin',
+            readOnly: selected != null,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              labelText: 'Nama pekerjaan',
+              hintText: 'Contoh: Ganti shockbreaker depan',
+              suffixIcon: selected == null
+                  ? null
+                  : IconButton(
+                      tooltip: 'Tulis sendiri',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() {
+                        _catalogId = null;
+                        _desc.clear();
+                        _harga.clear();
+                      }),
+                    ),
             ),
           ),
           const SizedBox(height: 10),
           Row(
             children: [
-              Expanded(
+              SizedBox(
+                width: 90,
                 child: TextField(
                   controller: _qty,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Jumlah',
-                    hintText: 'Contoh: 1',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: _acuan,
-                  keyboardType: TextInputType.number,
-                  readOnly: _catalogId != null,
-                  decoration: InputDecoration(
-                    labelText: 'Harga normal',
-                    hintText: 'Contoh: 50000',
-                    helperText: _catalogId == null
-                        ? 'Harga acuan sebelum nego'
-                        : 'Dari daftar tarif',
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _harga,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-              labelText: 'Harga disepakati',
-              hintText: 'Contoh: 45000',
-              errorText: _error,
-              helperText: 'Boleh di bawah harga normal dengan alasan',
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
-          if (_nego) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: _alasan,
-              decoration: const InputDecoration(
-                labelText: 'Alasan nego (wajib)',
-                hintText: 'Contoh: pelanggan langganan',
-              ),
-            ),
-          ],
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Batal'),
-        ),
-        FilledButton(
-          onPressed: () async {
-            final desc = _desc.text.trim();
-            final qty = int.tryParse(_qty.text.trim()) ?? 0;
-            final acuan = tryParseRupiahToCents(_acuan.text);
-            final harga = tryParseRupiahToCents(_harga.text);
-            if (desc.isEmpty || qty < 1) {
-              setState(
-                () => _error = 'Isi deskripsi pekerjaan dan jumlah minimal 1.',
-              );
-              return;
-            }
-            if (acuan == null || acuan < 0) {
-              setState(() => _error = 'Harga normal belum diisi dengan benar.');
-              return;
-            }
-            if (harga == null || harga < 0) {
-              setState(() => _error = 'Harga disepakati belum diisi.');
-              return;
-            }
-            if (harga > acuan) {
-              setState(() => _error = 'Harga disepakati melebihi harga normal.');
-              return;
-            }
-            if (_nego && _alasan.text.trim().isEmpty) {
-              setState(() => _error = 'Alasan nego wajib diisi.');
-              return;
-            }
-            if (harga == 0) {
-              final ok = await confirmAction(
-                context,
-                title: 'Harga jasa nol',
-                message:
-                    'Jasa ini akan dicatat dengan harga Rp 0. '
-                    'Lanjutkan bila memang gratis.',
-                confirmLabel: 'Simpan harga nol',
-              );
-              if (!ok || !context.mounted) return;
-            }
-            if (!context.mounted) return;
-            final selected = widget.catalog
-                .where((item) => item.id == _catalogId)
-                .firstOrNull;
-            Navigator.pop(
-              context,
-              JobDraft(
-                deskripsi: desc,
-                jumlah: qty,
-                hargaCents: harga,
-                jasaId: _catalogId,
-                modalCents: selected?.hargaModalCents ?? 0,
-                intervalBulan: selected?.intervalBulan ?? 0,
-                hargaTerdaftarCents: acuan,
-                alasanDiskon: _nego && _alasan.text.trim().isNotEmpty
-                    ? _alasan.text.trim()
-                    : null,
-              ),
-            );
-          },
-          child: const Text('Tambah jasa'),
-        ),
-      ],
-    );
-  }
-}
-
-class _PartDialog extends StatefulWidget {
-  const _PartDialog({required this.stock});
-
-  final List<StockItem> stock;
-
-  @override
-  State<_PartDialog> createState() => _PartDialogState();
-}
-
-class _PartDialogState extends State<_PartDialog> {
-  final _qty = TextEditingController(text: '1');
-  final _acuan = TextEditingController();
-  final _harga = TextEditingController();
-  final _alasan = TextEditingController();
-  int? _stockId;
-  String? _error;
-
-  int? get _acuanCents => tryParseRupiahToCents(_acuan.text);
-  int? get _hargaCents => tryParseRupiahToCents(_harga.text);
-  bool get _nego {
-    final acuan = _acuanCents;
-    final harga = _hargaCents;
-    return acuan != null && harga != null && harga < acuan;
-  }
-
-  @override
-  void dispose() {
-    _qty.dispose();
-    _acuan.dispose();
-    _harga.dispose();
-    _alasan.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final selected = widget.stock
-        .where((item) => item.id == _stockId)
-        .firstOrNull;
-    return AlertDialog(
-      title: const Text('Tambah sparepart'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          DropdownButtonFormField<int>(
-            initialValue: _stockId,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Barang dari stok',
-              helperText: 'Stok berkurang setelah nota disimpan.',
-            ),
-            items: widget.stock
-                .map(
-                  (item) => DropdownMenuItem(
-                    value: item.id,
-                    child: Text(
-                      '${item.nama} · stok ${item.jumlahLabel}',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                )
-                .toList(),
-            onChanged: (value) {
-              final item = widget.stock
-                  .where((row) => row.id == value)
-                  .firstOrNull;
-              setState(() {
-                _stockId = value;
-                if (item != null) {
-                  _acuan.text = formatRupiahPlain(item.hargaJualCents);
-                  _harga.text = formatRupiahPlain(item.hargaJualCents);
-                }
-              });
-            },
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _acuan,
-                  keyboardType: TextInputType.number,
-                  readOnly: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Harga normal',
-                    helperText: 'Dari daftar stok',
-                  ),
+                  decoration: const InputDecoration(labelText: 'Jumlah'),
                 ),
               ),
               const SizedBox(width: 10),
@@ -2056,52 +2047,262 @@ class _PartDialogState extends State<_PartDialog> {
                   controller: _harga,
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
-                    labelText: 'Harga disepakati',
-                    hintText: 'Contoh: 60000',
-                    errorText: _error,
-                    helperText: 'Boleh kurang dari harga normal dengan alasan.',
+                    labelText: 'Harga (Rp)',
+                    hintText: 'Contoh: 50000',
+                    helperText: selected == null
+                        ? null
+                        : 'Tarif normal ${formatRupiah(selected.hargaCents)}',
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => setState(() => _error = null),
                 ),
               ),
             ],
           ),
-          if (_nego) ...[
+          if (_butuhAlasan) ...[
             const SizedBox(height: 10),
             TextField(
               controller: _alasan,
-              decoration: const InputDecoration(
-                labelText: 'Alasan nego (wajib)',
-                hintText: 'Contoh: pembelian banyak',
+              decoration: InputDecoration(
+                labelText: _hargaCents == 0
+                    ? 'Alasan gratis'
+                    : 'Alasan harga lebih murah',
+                hintText: 'Contoh: pelanggan langganan',
               ),
             ),
           ],
-          TextField(
-            controller: _qty,
-            keyboardType:
-                const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              labelText: 'Jumlah',
-              hintText: 'Contoh: 1 atau 0,5',
-              helperText: selected == null
-                  ? 'Pilih barang dulu untuk melihat stok tersedia.'
-                  : 'Stok tersedia: ${selected.jumlahLabel}',
-              errorText: _error,
+          if (selected == null && widget.canSaveToCatalog)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _saveToCatalog,
+              onChanged: (value) =>
+                  setState(() => _saveToCatalog = value == true),
+              title: const Text('Simpan ke daftar jasa'),
+              subtitle: const Text('Supaya lain kali tinggal dipilih.'),
             ),
-            onChanged: (_) {
-              if (_error != null) setState(() => _error = null);
-            },
-          ),
-          if (selected != null) ...[
+          if (_error != null) ...[
             const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Harga jual ${formatRupiah(selected.hargaJualCents)} · '
-                'stok ${selected.jumlahLabel}',
-                style: Theme.of(context).textTheme.bodySmall,
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Masukkan')),
+      ],
+    );
+  }
+}
+
+class _PartDialog extends StatefulWidget {
+  const _PartDialog({required this.stock, this.onCreateItem});
+
+  final List<StockItem> stock;
+
+  /// Membuat barang baru langsung dari kasir (hanya pemilik). Null berarti
+  /// tombol "Barang baru" tidak ditampilkan.
+  final Future<StockItem?> Function()? onCreateItem;
+
+  @override
+  State<_PartDialog> createState() => _PartDialogState();
+}
+
+class _PartDialogState extends State<_PartDialog> {
+  final _qty = TextEditingController(text: '1');
+  final _harga = TextEditingController();
+  final _alasan = TextEditingController();
+  late final List<StockItem> _items = List.of(widget.stock);
+  int? _stockId;
+  String _kategori = kategoriSemua;
+  String? _error;
+
+  StockItem? get _selected =>
+      _items.where((item) => item.id == _stockId).firstOrNull;
+  int? get _hargaCents => tryParseRupiahToCents(_harga.text);
+  bool get _nego {
+    final item = _selected;
+    final harga = _hargaCents;
+    return item != null && harga != null && harga < item.hargaJualCents;
+  }
+
+  @override
+  void dispose() {
+    _qty.dispose();
+    _harga.dispose();
+    _alasan.dispose();
+    super.dispose();
+  }
+
+  void _select(StockItem? item) {
+    setState(() {
+      _stockId = item?.id;
+      _error = null;
+      if (item != null) _harga.text = formatRupiahPlain(item.hargaJualCents);
+    });
+  }
+
+  Future<void> _createItem() async {
+    final create = widget.onCreateItem;
+    if (create == null) return;
+    final item = await create();
+    if (item == null || !mounted) return;
+    setState(() {
+      _items.add(item);
+      _kategori = kategoriSemua;
+    });
+    _select(item);
+  }
+
+  void _submit() {
+    final item = _selected;
+    final qtyMilli = item == null
+        ? null
+        : parseQuantityToMilli(_qty.text.trim(), desimal: item.desimal);
+    final harga = _hargaCents;
+    String? error;
+    if (item == null) {
+      error = 'Pilih barang terlebih dahulu.';
+    } else if (qtyMilli == null || qtyMilli <= 0) {
+      error = 'Isi jumlah lebih dari 0.';
+    } else if (harga == null || harga < 0) {
+      error = 'Isi harga dengan angka, contoh 60000.';
+    } else if (harga > item.hargaJualCents) {
+      error = 'Harga tidak boleh melebihi harga normal '
+          '${formatRupiah(item.hargaJualCents)}.';
+    } else if (_nego && _alasan.text.trim().isEmpty) {
+      error = 'Harga di bawah normal. Tulis alasannya.';
+    } else if (qtyMilli > item.jumlahMilli) {
+      error = 'Stok tidak cukup. Tersisa ${item.jumlahLabel}.';
+    }
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+    Navigator.pop(
+      context,
+      PartDraft(
+        stockItemId: item!.id,
+        nama: item.nama,
+        jumlah: qtyMilli! ~/ 1000,
+        qtyMilli: qtyMilli,
+        hargaCents: harga!,
+        modalCents: item.hargaModalCents,
+        intervalBulan: item.intervalBulan,
+        hargaTerdaftarCents: item.hargaJualCents,
+        alasanDiskon: _nego ? _alasan.text.trim() : null,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = _selected;
+    final theme = Theme.of(context);
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Tambah sparepart'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          KategoriFilterChips(
+            values: _items.map((item) => item.kategori),
+            selected: _kategori,
+            onSelected: (value) => setState(() => _kategori = value),
+            padding: const EdgeInsets.only(bottom: 8),
+          ),
+          if (_items.isEmpty)
+            const Text('Belum ada barang di stok.')
+          else
+            DropdownButtonFormField<int>(
+              key: ValueKey('part-$_kategori-${_items.length}-$_stockId'),
+              initialValue: _stockId,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Pilih barang',
+                helperText: 'Stok berkurang setelah nota disimpan.',
+              ),
+              items: _items
+                  .where(
+                    (item) =>
+                        item.id == _stockId ||
+                        kategoriMatches(item.kategori, _kategori),
+                  )
+                  .map(
+                    (item) => DropdownMenuItem(
+                      value: item.id,
+                      child: Text(
+                        '${item.nama} · stok ${item.jumlahLabel}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (value) => _select(
+                _items.where((row) => row.id == value).firstOrNull,
               ),
             ),
+          if (widget.onCreateItem != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _createItem,
+                icon: const Icon(Icons.add_box_outlined),
+                label: const Text('Barang belum ada? Tambah barang baru'),
+              ),
+            ),
+          if (selected != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Harga normal ${formatRupiah(selected.hargaJualCents)} · '
+              'stok ${selected.jumlahLabel}',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _qty,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Jumlah',
+                      suffixText: selected.satuan,
+                    ),
+                    onChanged: (_) => setState(() => _error = null),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _harga,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Harga satuan (Rp)',
+                    ),
+                    onChanged: (_) => setState(() => _error = null),
+                  ),
+                ),
+              ],
+            ),
+            if (_nego) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: _alasan,
+                decoration: const InputDecoration(
+                  labelText: 'Alasan harga lebih murah',
+                  hintText: 'Contoh: pembelian banyak',
+                ),
+              ),
+            ],
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
           ],
         ],
       ),
@@ -2111,64 +2312,182 @@ class _PartDialogState extends State<_PartDialog> {
           child: const Text('Batal'),
         ),
         FilledButton(
-          onPressed: () {
-            final item = selected;
-            final qtyMilli = item == null
-                ? null
-                : parseQuantityToMilli(_qty.text.trim(), desimal: item.desimal);
-            final acuan = _acuanCents;
-            final harga = _hargaCents;
-            if (item == null || qtyMilli == null || qtyMilli <= 0) {
-              setState(
-                () => _error = 'Pilih barang dan isi jumlah lebih dari 0.',
-              );
-              return;
-            }
-            if (acuan == null || acuan < 0) {
-              setState(() => _error = 'Harga normal belum tersedia.');
-              return;
-            }
-            if (harga == null || harga < 0) {
-              setState(() => _error = 'Harga disepakati belum diisi.');
-              return;
-            }
-            if (harga > acuan) {
-              setState(() => _error = 'Harga melebihi harga normal.');
-              return;
-            }
-            if (_nego && _alasan.text.trim().isEmpty) {
-              setState(() => _error = 'Alasan nego wajib diisi.');
-              return;
-            }
-            if (qtyMilli > item.jumlahMilli) {
-              setState(
-                () => _error =
-                    'Stok tidak cukup. Tersisa ${item.jumlahLabel}.',
-              );
-              return;
-            }
-            Navigator.pop(
-              context,
-              PartDraft(
-                stockItemId: item.id,
-                nama: item.nama,
-                jumlah: qtyMilli ~/ 1000,
-                qtyMilli: qtyMilli,
-                hargaCents: harga,
-                modalCents: item.hargaModalCents,
-                intervalBulan: item.intervalBulan,
-                hargaTerdaftarCents: acuan,
-                alasanDiskon: _nego && _alasan.text.trim().isNotEmpty
-                    ? _alasan.text.trim()
-                    : null,
-              ),
-            );
-          },
-          child: const Text('Tambah sparepart'),
+          onPressed: selected == null ? null : _submit,
+          child: const Text('Masukkan'),
         ),
       ],
     );
   }
+}
+
+/// Barang baru yang dibuat langsung dari kasir.
+class _QuickStockDialog extends StatefulWidget {
+  const _QuickStockDialog({required this.spesialisasi});
+
+  final List<String> spesialisasi;
+
+  @override
+  State<_QuickStockDialog> createState() => _QuickStockDialogState();
+}
+
+class _QuickStockDialogState extends State<_QuickStockDialog> {
+  final _nama = TextEditingController();
+  final _jual = TextEditingController();
+  final _modal = TextEditingController();
+  final _jumlah = TextEditingController(text: '1');
+  final _satuan = TextEditingController(text: 'pcs');
+  String? _kategori;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.spesialisasi.length == 1) _kategori = widget.spesialisasi.first;
+  }
+
+  @override
+  void dispose() {
+    _nama.dispose();
+    _jual.dispose();
+    _modal.dispose();
+    _jumlah.dispose();
+    _satuan.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final nama = _nama.text.trim();
+    final jual = tryParseRupiahToCents(_jual.text);
+    final modalText = _modal.text.trim();
+    final modal = modalText.isEmpty ? 0 : tryParseRupiahToCents(modalText);
+    final jumlah = parseQuantityToMilli(_jumlah.text.trim(), desimal: 0);
+    String? error;
+    if (nama.length < 2) {
+      error = 'Tulis nama barang, contoh: Shockbreaker depan.';
+    } else if (jual == null || jual <= 0) {
+      error = 'Isi harga jual dengan angka, contoh 400000.';
+    } else if (modal == null || modal < 0) {
+      error = 'Harga modal harus angka (boleh dikosongkan).';
+    } else if (modal > jual) {
+      error = 'Harga modal tidak boleh melebihi harga jual.';
+    } else if (jumlah == null || jumlah <= 0) {
+      error = 'Isi jumlah barang yang ada sekarang (minimal 1).';
+    }
+    if (error != null) {
+      setState(() => _error = error);
+      return;
+    }
+    Navigator.pop(
+      context,
+      _QuickStockInput(
+        nama: nama,
+        hargaJualCents: jual!,
+        hargaModalCents: modal!,
+        jumlahMilli: jumlah!,
+        satuan: _satuan.text.trim().isEmpty ? 'pcs' : _satuan.text.trim(),
+        kategori: _kategori,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Barang baru'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _nama,
+            autofocus: true,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Nama barang',
+              hintText: 'Contoh: Shockbreaker depan KYB',
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _jual,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Harga jual (Rp)',
+              hintText: 'Contoh: 400000',
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _modal,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Harga modal (boleh kosong)',
+              hintText: 'Contoh: 300000',
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _jumlah,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Jumlah ada sekarang',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _satuan,
+                  decoration: const InputDecoration(labelText: 'Satuan'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          KategoriDropdown(
+            value: _kategori,
+            spesialisasi: widget.spesialisasi,
+            onChanged: (value) => setState(() => _kategori = value),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Simpan barang')),
+      ],
+    );
+  }
+}
+
+class _QuickStockInput {
+  const _QuickStockInput({
+    required this.nama,
+    required this.hargaJualCents,
+    required this.hargaModalCents,
+    required this.jumlahMilli,
+    required this.satuan,
+    this.kategori,
+  });
+
+  final String nama;
+  final int hargaJualCents;
+  final int hargaModalCents;
+  final int jumlahMilli;
+  final String satuan;
+  final String? kategori;
 }
 
 class _ApprovalDialog extends StatefulWidget {
@@ -2195,6 +2514,7 @@ class _ApprovalDialogState extends State<_ApprovalDialog> {
     final label =
         widget.delegated ? 'PIN penanggung jawab' : 'PIN pemilik';
     return AlertDialog(
+      scrollable: true,
       title: const Text('Persetujuan diperlukan'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

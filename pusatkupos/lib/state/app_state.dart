@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../auth/operator.dart';
 import '../data/app_database.dart';
 import '../data/feature_flags.dart';
+import '../data/license_service.dart';
 import '../data/pin_service.dart';
 import '../data/restore_lock.dart';
 import '../data/store_settings.dart';
@@ -28,6 +29,17 @@ class AppState extends ChangeNotifier {
   String storeAddress = '';
   ThemeMode themeMode = ThemeMode.system;
   int autoLockMinutes = 5;
+
+  /// Tampilan sederhana: menu lanjutan (order, supplier, pengingat,
+  /// karyawan) disembunyikan dari navigasi. Bawaan hidup untuk pengguna baru.
+  bool simpleMode = true;
+
+  /// Memperbesar seluruh tulisan aplikasi (di atas pengaturan sistem).
+  bool largeText = false;
+
+  /// Lisensi premium terverifikasi. Versi gratis tidak menampilkan fitur
+  /// karyawan (akun, peran, mekanik, gaji) agar aplikasi tetap sederhana.
+  bool premium = false;
   String? _pinHash;
   int revision = 0;
   int storeRevision = 0;
@@ -79,6 +91,8 @@ class AppState extends ChangeNotifier {
     autoLockMinutes =
         int.tryParse(await db.getSetting('security.auto_lock_minutes') ?? '') ??
             5;
+    simpleMode = (await db.getSetting('app.simple_mode') ?? '1') == '1';
+    largeText = (await db.getSetting('app.large_text') ?? '0') == '1';
     final theme = await db.getSetting('app.theme') ?? 'system';
     themeMode = switch (theme) {
       'light' => ThemeMode.light,
@@ -86,6 +100,7 @@ class AppState extends ChangeNotifier {
       _ => ThemeMode.system,
     };
     await FeatureFlagsService.instance.load();
+    premium = await _readPremium();
     _booted = true;
     notifyListeners();
   }
@@ -195,6 +210,18 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setSimpleMode(bool value) async {
+    simpleMode = value;
+    await AppDatabase.instance.setSetting('app.simple_mode', value ? '1' : '0');
+    notifyListeners();
+  }
+
+  Future<void> setLargeText(bool value) async {
+    largeText = value;
+    await AppDatabase.instance.setSetting('app.large_text', value ? '1' : '0');
+    notifyListeners();
+  }
+
   Future<void> setAutoLockMinutes(int minutes) async {
     autoLockMinutes = minutes < 0 ? 0 : minutes;
     await AppDatabase.instance.setSetting(
@@ -216,6 +243,23 @@ class AppState extends ChangeNotifier {
 
   void touch() {
     revision++;
+    notifyListeners();
+    refreshPremium();
+  }
+
+  Future<bool> _readPremium() async {
+    try {
+      return await LicenseService.instance.isPremium();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Dipanggil setelah lisensi berubah (pasang token, login Google, kedaluwarsa).
+  Future<void> refreshPremium() async {
+    final value = await _readPremium();
+    if (value == premium) return;
+    premium = value;
     notifyListeners();
   }
 }

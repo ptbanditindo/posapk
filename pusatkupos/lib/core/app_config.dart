@@ -18,6 +18,13 @@ const String appVersion = String.fromEnvironment(
 /// agar rotasi kunci dapat memilih kunci yang benar.
 const int protocolVersion = 2;
 
+/// Halaman kebijakan privasi (wajib untuk Play Store). Tampil di
+/// Pengaturan > Tentang bila diisi saat build.
+const String privacyPolicyUrl = String.fromEnvironment(
+  'PUSATKU_PRIVACY_URL',
+  defaultValue: '',
+);
+
 bool get serviceConfigured => serviceBaseUrl.trim().isNotEmpty;
 
 /// Alamat VPS arsip terpisah. Bila kosong, arsip memakai relay yang sama.

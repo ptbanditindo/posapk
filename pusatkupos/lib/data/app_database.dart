@@ -22,6 +22,7 @@ import '../sync/crypto.dart';
 import 'approval_service.dart';
 import 'audit_service.dart';
 import 'backup_manifest.dart';
+import 'bengkel_profiles.dart';
 import 'backup_platform_stub.dart'
     if (dart.library.io) 'backup_platform_io.dart'
     as backup_platform;
@@ -1319,6 +1320,10 @@ class AppDatabase {
     Future<void> Function(Transaction txn, int id)? enqueueCustomer,
     Future<void> Function(Transaction txn, int id)? enqueueUnit,
     Future<void> Function(Transaction txn, int id)? enqueueNote,
+    Future<void> Function(Transaction txn, String syncId)? enqueueEstimate,
+    Future<void> Function(Transaction txn, String syncId)? enqueueWorkOrder,
+    Future<void> Function(Transaction txn, String openingSyncId)?
+    enqueueOpeningBalance,
   }) async {
     if (sourceId == targetId) {
       throw ArgumentError('Pelanggan asal dan tujuan harus berbeda.');
@@ -1331,6 +1336,59 @@ class AppDatabase {
         limit: 1,
       );
       if (target.isEmpty) throw StateError('Pelanggan tujuan tidak ditemukan.');
+      final sourceRows = await txn.query(
+        'customers',
+        columns: ['sync_id'],
+        where: 'id = ?',
+        whereArgs: [sourceId],
+        limit: 1,
+      );
+      if (sourceRows.isEmpty) throw StateError('Pelanggan asal tidak ditemukan.');
+      final sourceSync = '${sourceRows.first['sync_id']}';
+      final targetSync = '${target.first['sync_id']}';
+      final targetNama = '${target.first['nama'] ?? ''}';
+      // Estimasi, order kerja, dan piutang awal merujuk pelanggan lewat
+      // sync_id; tanpa dipindahkan, data itu tertinggal di pelanggan yang
+      // sudah dihapus.
+      final movedEstimates = <String>[];
+      final movedOrders = <String>[];
+      final movedOpenings = <String>{};
+      for (final table in ['estimates', 'work_orders', 'opening_receivables']) {
+        final rows = await txn.query(
+          table,
+          columns: [
+            'sync_id',
+            if (table == 'opening_receivables') 'opening_sync_id',
+          ],
+          where: 'customer_sync_id = ?',
+          whereArgs: [sourceSync],
+        );
+        if (rows.isEmpty) continue;
+        final moveHlc = await nextSyncHlc(txn);
+        await txn.update(
+          table,
+          {
+            'customer_sync_id': targetSync,
+            if (table == 'opening_receivables')
+              'customer_nama_snapshot': targetNama,
+            'sync_hlc_wall': moveHlc.wall,
+            'sync_hlc_counter': moveHlc.counter,
+            'updated_at': nowIso(),
+          },
+          where: 'customer_sync_id = ?',
+          whereArgs: [sourceSync],
+        );
+        for (final row in rows) {
+          switch (table) {
+            case 'estimates':
+              movedEstimates.add('${row['sync_id']}');
+            case 'work_orders':
+              movedOrders.add('${row['sync_id']}');
+            default:
+              movedOpenings.add('${row['opening_sync_id']}');
+          }
+        }
+      }
       final units = await txn.query(
         'vehicle_or_units',
         columns: ['id'],
@@ -1417,6 +1475,21 @@ class AppDatabase {
           await enqueueNote(txn, recordId);
         }
       }
+      if (enqueueEstimate != null) {
+        for (final syncId in movedEstimates) {
+          await enqueueEstimate(txn, syncId);
+        }
+      }
+      if (enqueueWorkOrder != null) {
+        for (final syncId in movedOrders) {
+          await enqueueWorkOrder(txn, syncId);
+        }
+      }
+      if (enqueueOpeningBalance != null) {
+        for (final syncId in movedOpenings) {
+          if (syncId.isNotEmpty) await enqueueOpeningBalance(txn, syncId);
+        }
+      }
       return {'units': unitIds, 'records': recordIds};
     });
   }
@@ -1429,6 +1502,23 @@ class AppDatabase {
       orderBy: 'id DESC',
     );
     return rows.map(VehicleUnit.fromRow).toList();
+  }
+
+  /// Jenis unit yang diketik sendiri (di luar katalog), paling sering
+  /// dipakai lebih dulu. Dipakai formulir unit agar jenis seperti
+  /// "Shockbreaker" cukup diketik sekali.
+  Future<List<String>> listCustomUnitTypes() async {
+    final rows = await db.rawQuery(
+      'SELECT unit_type, COUNT(*) AS n FROM vehicle_or_units '
+      'WHERE deleted_at IS NULL GROUP BY unit_type ORDER BY n DESC, unit_type',
+    );
+    final known = {for (final info in unitTypeInfos) info.code};
+    return [
+      for (final row in rows)
+        if ('${row['unit_type'] ?? ''}'.trim().isNotEmpty &&
+            !known.contains(row['unit_type']))
+          '${row['unit_type']}',
+    ];
   }
 
   Future<int> addUnit({
@@ -1534,6 +1624,22 @@ class AppDatabase {
     };
   }
 
+  /// Kode barang otomatis (BRG-0001, BRG-0002, ...) untuk barang yang dibuat
+  /// tanpa kode, misalnya dari kasir.
+  Future<String> nextStockCode() async {
+    final rows = await db.query(
+      'stock_items',
+      columns: ['kode'],
+      where: "kode LIKE 'BRG-%'",
+    );
+    var max = 0;
+    for (final row in rows) {
+      final n = int.tryParse('${row['kode']}'.substring(4)) ?? 0;
+      if (n > max) max = n;
+    }
+    return 'BRG-${(max + 1).toString().padLeft(4, '0')}';
+  }
+
   Future<int> saveStockItem({
     int? id,
     required String kode,
@@ -1547,6 +1653,7 @@ class AppDatabase {
     String satuan = 'pcs',
     int desimal = 0,
     int intervalBulan = 0,
+    String? kategori,
     String? alasan,
     Operator? actor,
     Future<void> Function(Transaction txn, int id)? enqueue,
@@ -1606,6 +1713,7 @@ class AppDatabase {
       'satuan': satuan.trim().isEmpty ? 'pcs' : satuan.trim(),
       'desimal': desimal.clamp(0, 3),
       'interval_servis_bulan': intervalBulan < 0 ? 0 : intervalBulan,
+      'kategori': _nullable(kategori),
     };
     if (id != null) {
       return db.transaction((txn) async {
@@ -1949,6 +2057,7 @@ class AppDatabase {
     required int hargaCents,
     int hargaModalCents = 0,
     int intervalBulan = 0,
+    String? kategori,
     Operator? actor,
     Future<void> Function(Transaction txn, int id)? enqueue,
   }) async {
@@ -1968,6 +2077,7 @@ class AppDatabase {
       'harga_jual': hargaCents,
       'harga_modal': hargaModalCents,
       'interval_servis_bulan': intervalBulan < 0 ? 0 : intervalBulan,
+      'kategori': _nullable(kategori),
     };
     return db.transaction((txn) async {
       final hlc = await nextSyncHlc(txn);
@@ -2339,7 +2449,10 @@ class AppDatabase {
           }
           jobCatalogSyncIds[jobIndex] = catalog.first['sync_id'] as String?;
           final hargaJual = (catalog.first['harga_jual'] as num?)?.toInt() ?? 0;
-          if (job.hargaCents != hargaJual && job.hargaBebas == 0) {
+          // Harga di atas tarif berarti layar kasir memakai tarif lama.
+          // Harga di bawah tarif adalah nego dan diperiksa aturan alasan/izin
+          // di bawah.
+          if (job.hargaCents > hargaJual && job.hargaBebas == 0) {
             throw StateError(
               'Harga jasa ${job.deskripsi} berubah menjadi '
               '${formatRupiah(hargaJual)}. Muat ulang kasir lalu ulangi.',

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/money.dart';
+import '../data/bengkel_profiles.dart';
 
 class SectionCard extends StatelessWidget {
   const SectionCard({
@@ -28,29 +29,46 @@ class SectionCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (title != null || trailing != null)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final heading = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (title != null)
+                        Text(
+                          title!,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 4),
+                        Text(subtitle!, style: theme.textTheme.bodySmall),
+                      ],
+                    ],
+                  );
+                  // Di layar sempit tombol pindah ke bawah judul agar tidak
+                  // terhimpit atau meluber (HP kecil, tulisan besar).
+                  final narrow = constraints.maxWidth <
+                      340 * MediaQuery.textScalerOf(context).scale(1);
+                  if (trailing != null && narrow) {
+                    return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (title != null)
-                          Text(
-                            title!,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        if (subtitle != null) ...[
-                          const SizedBox(height: 4),
-                          Text(subtitle!, style: theme.textTheme.bodySmall),
-                        ],
+                        heading,
+                        const SizedBox(height: 8),
+                        trailing!,
                       ],
-                    ),
-                  ),
-                  ?trailing,
-                ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: heading),
+                      ?trailing,
+                    ],
+                  );
+                },
               ),
             if (title != null && child != null) const SizedBox(height: 16),
             ?child,
@@ -153,12 +171,13 @@ class EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    final content = Padding(
       padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 20),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 420),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, size: 40, color: Theme.of(context).colorScheme.outline),
               const SizedBox(height: 12),
@@ -186,6 +205,13 @@ class EmptyState extends StatelessWidget {
           ),
         ),
       ),
+    );
+    // Di ruang sempit (HP kecil, tulisan besar) isi dapat digulir alih-alih
+    // terpotong.
+    return LayoutBuilder(
+      builder: (context, constraints) => constraints.hasBoundedHeight
+          ? SingleChildScrollView(child: content)
+          : content,
     );
   }
 }
@@ -226,12 +252,4 @@ Future<bool> confirmAction(
   return result ?? false;
 }
 
-String unitTypeLabel(String value) => switch (value) {
-      'MOBIL' => 'Mobil',
-      'MOTOR_LENGKAP' => 'Motor lengkap',
-      'PART_MOBIL' => 'Part mobil',
-      'PART_MOTOR' => 'Part motor',
-      'RADIATOR_ONLY' => 'Radiator saja',
-      'SPAREPART' => 'Sparepart',
-      _ => value,
-    };
+String unitTypeLabel(String value) => unitTypeInfoOf(value).label;

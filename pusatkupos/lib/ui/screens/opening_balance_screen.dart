@@ -94,6 +94,7 @@ class _OpeningBalanceScreenState extends State<OpeningBalanceScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: Text('Stok awal ${stock.nama}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,

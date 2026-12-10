@@ -184,6 +184,8 @@ ada. Jika email belum terhubung, login ditolak dengan kode
 - `GET|POST /relay/manage/invites`
 - `GET /relay/manage/devices`
 - `POST /relay/manage/devices/<id>/revoke`
+- `POST /relay/account/delete` (perangkat pemilik atau admin; body `owner_id` dan `confirm` = `owner_id`). Menghapus permanen akun pemilik dan seluruh datanya di relay: lisensi, perangkat, kunci toko, amplop, snapshot, arsip, akun karyawan, dan kaitan email Google. Data di perangkat pengguna tidak disentuh.
+- `POST /relay/crash` (tanpa token, dibatasi 30 permintaan per 5 menit per IP). Menerima laporan crash anonim dari aplikasi; maksimal 20 laporan per kiriman, kolom dipotong, laporan lebih dari 90 hari dibuang. Lihat dengan `dart run bin/relay.dart crashes`.
 - `POST /relay/auth/google`
 - `GET|POST /relay/admin/identities`
 - `POST /relay/admin/owners`

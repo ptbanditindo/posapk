@@ -47,6 +47,7 @@ class _StoreFeaturesScreenState extends State<StoreFeaturesScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
+          scrollable: true,
           title: const Text('Konfirmasi pemilik'),
           content: Column(
             mainAxisSize: MainAxisSize.min,

@@ -175,6 +175,7 @@ class _EmployeesScreenState extends State<EmployeesScreen> {
     final result = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Tambah hutang'),
         content: Column(
           mainAxisSize: MainAxisSize.min,

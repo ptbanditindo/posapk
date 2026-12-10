@@ -7,6 +7,7 @@ import '../core/dates.dart';
 import '../core/ids.dart';
 import 'access_control.dart';
 import 'app_database.dart';
+import 'bengkel_profiles.dart';
 import 'pajak.dart';
 
 const transactionJualSparepart = 'jual_sparepart';
@@ -112,6 +113,7 @@ class StoreSettings {
     this.pajakPersenBp = pajakPersenBpDefault,
     this.pajakPenanggung = pajakPenanggungPembeli,
     this.zonaWaktu = zonaWaktuDefault,
+    this.spesialisasi = const [],
     this.syncHlcWall = 0,
     this.syncHlcCounter = 0,
   });
@@ -147,8 +149,35 @@ class StoreSettings {
   final String pajakPenanggung;
   final String zonaWaktu;
 
+  /// Kode jenis bengkel yang dipilih pemilik (lihat `bengkel_profiles.dart`).
+  /// Kosong berarti belum dipilih; semua pilihan unit tetap ditampilkan.
+  final List<String> spesialisasi;
+
   final int syncHlcWall;
   final int syncHlcCounter;
+
+  /// Salinan pengaturan dengan jenis bengkel yang baru.
+  StoreSettings copyWithSpesialisasi(List<String> codes) => StoreSettings(
+        storeId: storeId,
+        syncId: syncId,
+        types: types,
+        stages: stages,
+        simpanEstimasiLepas: simpanEstimasiLepas,
+        approvalDiscount: approvalDiscount,
+        vehicleRequired: vehicleRequired,
+        approverMode: approverMode,
+        approverEmployeeSyncId: approverEmployeeSyncId,
+        rolePermissions: rolePermissions,
+        preset: preset,
+        pajakAktif: pajakAktif,
+        pajakMode: pajakMode,
+        pajakPersenBp: pajakPersenBp,
+        pajakPenanggung: pajakPenanggung,
+        zonaWaktu: zonaWaktu,
+        spesialisasi: normalizeSpesialisasi(codes),
+        syncHlcWall: syncHlcWall,
+        syncHlcCounter: syncHlcCounter,
+      );
 
   PajakConfig get pajakConfig => PajakConfig(
         aktif: pajakAktif,
@@ -266,6 +295,7 @@ class StoreSettings {
         'pajak_persen_bp': pajakPersenBp,
         'pajak_penanggung': pajakPenanggung,
         'zona_waktu': zonaWaktu,
+        'spesialisasi': spesialisasi,
         'updated_at': nowIso(),
       };
 
@@ -286,6 +316,7 @@ class StoreSettings {
         preset: row['preset'] as String? ?? presetLayananLangsung,
         pajakAktif: ((row['pajak_aktif'] as num?)?.toInt() ?? 0) == 1,
         pajakMode: row['pajak_mode'] as String? ?? pajakModeEksklusif,
+        spesialisasi: decodeSpesialisasi(row['spesialisasi_json']),
         pajakPersenBp:
             (row['pajak_persen_bp'] as num?)?.toInt() ?? pajakPersenBpDefault,
         pajakPenanggung:
@@ -344,6 +375,16 @@ StoreSettings presetSettings({
     syncHlcWall: wall,
     syncHlcCounter: counter,
   );
+}
+
+/// Membaca daftar kode jenis bengkel dari JSON (string) atau list.
+List<String> decodeSpesialisasi(Object? raw) {
+  if (raw is List) return normalizeSpesialisasi(raw);
+  try {
+    final decoded = jsonDecode('${raw ?? '[]'}');
+    if (decoded is List) return normalizeSpesialisasi(decoded);
+  } catch (_) {}
+  return const [];
 }
 
 Map<String, bool> _decodeBoolMap(Object? raw) {
@@ -426,6 +467,7 @@ class StoreSettingsService {
         'pajak_persen_bp': settings.pajakPersenBp,
         'pajak_penanggung': settings.pajakPenanggung,
         'zona_waktu': settings.zonaWaktu,
+        'spesialisasi_json': jsonEncode(settings.spesialisasi),
         'created_at': now,
         'updated_at': now,
       },
@@ -479,6 +521,9 @@ class StoreSettingsService {
           'pajak_persen_bp': settings.pajakPersenBp,
           'pajak_penanggung': settings.pajakPenanggung,
           'zona_waktu': settings.zonaWaktu,
+          'spesialisasi_json': jsonEncode(
+            normalizeSpesialisasi(settings.spesialisasi),
+          ),
           'sync_hlc_wall': hlc.wall,
           'sync_hlc_counter': hlc.counter,
           'updated_at': nowIso(),
@@ -592,6 +637,11 @@ class StoreSettingsService {
       'pajak_persen_bp': incomingPajak.persenBp,
       'pajak_penanggung': incomingPajak.penanggung,
       'zona_waktu': payload['zona_waktu'] ?? zonaWaktuDefault,
+      // Perangkat versi lama tidak mengirim kunci ini; pilihan lokal tetap.
+      if (payload.containsKey('spesialisasi'))
+        'spesialisasi_json': jsonEncode(
+          decodeSpesialisasi(payload['spesialisasi']),
+        ),
       'sync_hlc_wall': wall,
       'sync_hlc_counter': counter,
       'updated_at': payload['updated_at'] ?? nowIso(),

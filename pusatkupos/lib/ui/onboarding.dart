@@ -148,6 +148,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Perangkat ini sudah memiliki pemilik'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -323,6 +324,7 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) {
           return AlertDialog(
+            scrollable: true,
             title: const Text('Ganti password awal'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -624,6 +626,9 @@ class _ChoiceView extends StatelessWidget {
                 subtitle: 'Data tersimpan di perangkat ini',
                 onTap: busy ? null : onFree,
               ),
+              // Pilihan berikut memerlukan layanan server. Build tanpa
+              // alamat layanan hanya menampilkan versi gratis.
+              if (serviceConfigured) ...[
               const SizedBox(height: 12),
               _ChoiceTile(
                 icon: Icons.account_circle_outlined,
@@ -649,6 +654,7 @@ class _ChoiceView extends StatelessWidget {
                     'laporan dan mengatur akses.',
                 onTap: busy ? null : onViewer,
               ),
+              ],
               if (busy) ...[
                 const SizedBox(height: 20),
                 const Center(child: CircularProgressIndicator()),
@@ -1119,6 +1125,7 @@ class _InviteDialogState extends State<_InviteDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: const Text('Kode hubungkan perangkat'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

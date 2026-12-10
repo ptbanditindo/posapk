@@ -125,6 +125,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
       pajakPersenBp: pajakPersenBp ?? current.pajakPersenBp,
       pajakPenanggung: pajakPenanggung ?? current.pajakPenanggung,
       zonaWaktu: zonaWaktu ?? current.zonaWaktu,
+      spesialisasi: current.spesialisasi,
       syncHlcWall: current.syncHlcWall,
       syncHlcCounter: current.syncHlcCounter,
     );
@@ -178,6 +179,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
           title: const Text('Tambah peran'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -602,6 +604,9 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
                     ),
                   ),
                 ),
+                // Persetujuan diskon dan penanggung jawab hanya relevan bila
+                // ada karyawan (premium). Pemilik selalu berwenang.
+                if (AppState.instance.premium) ...[
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Kasir wajib persetujuan untuk diskon'),
@@ -698,6 +703,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
                       (current) => _copy(approverEmployeeSyncId: value),
                     ),
                   ),
+                ],
               ],
             ),
           ),
@@ -830,6 +836,7 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          if (AppState.instance.premium) ...[
           SectionCard(
             title: 'Peran dan akses',
             subtitle: 'Ketuk nama peran untuk mengatur menu dan tindakan yang '
@@ -846,6 +853,8 @@ class _StoreSettingsScreenState extends State<StoreSettingsScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 12),
+          ],
           FilledButton.icon(
             onPressed: _busy ? null : _save,
             icon: const Icon(Icons.save_outlined),

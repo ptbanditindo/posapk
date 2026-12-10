@@ -317,6 +317,22 @@ CREATE TABLE IF NOT EXISTS owner_identities (
 )
 ''',
       '''
+CREATE TABLE IF NOT EXISTS crash_reports (
+  id TEXT PRIMARY KEY,
+  occurred_at TIMESTAMPTZ,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  app_version TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  fatal BOOLEAN NOT NULL DEFAULT false,
+  error_type TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  stack TEXT NOT NULL DEFAULT '',
+  logs JSONB NOT NULL DEFAULT '[]'::jsonb
+)
+''',
+      'CREATE INDEX IF NOT EXISTS ix_crash_reports_received '
+          'ON crash_reports(received_at)',
+      '''
 CREATE TABLE IF NOT EXISTS followup_quota (
   user_code TEXT PRIMARY KEY,
   used INTEGER NOT NULL DEFAULT 0,

@@ -369,7 +369,8 @@ class OrderService {
           );
         }
         final hargaJual = (rows.first['harga_jual'] as num?)?.toInt() ?? 0;
-        if (item.hargaCents != hargaJual) {
+        // Di atas tarif = tarif basi; di bawah tarif = nego (wajib alasan).
+        if (item.hargaCents > hargaJual) {
           throw StateError(
             'Harga jasa ${item.deskripsi} berubah menjadi '
             '${formatRupiah(hargaJual)}. Muat ulang kasir lalu ulangi.',
@@ -389,7 +390,7 @@ class OrderService {
           throw StateError('Barang ${item.deskripsi} tidak ditemukan.');
         }
         final stock = StockItem.fromRow(rows.first);
-        if (stock.hargaJualCents != item.hargaCents) {
+        if (item.hargaCents > stock.hargaJualCents) {
           throw StateError(
             'Harga jual ${stock.nama} berubah menjadi '
             '${formatRupiah(stock.hargaJualCents)}. '

@@ -177,6 +177,7 @@ class _PurchaseDebtTabState extends State<PurchaseDebtTab> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
+          scrollable: true,
           title: Text('Bayar ${purchase['no_pembelian']}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,

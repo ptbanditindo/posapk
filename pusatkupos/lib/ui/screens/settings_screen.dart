@@ -1,6 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../core/app_config.dart';
+import '../../core/crash_reporter.dart';
 
 import '../../data/app_database.dart';
 import '../../data/backup_service.dart';
@@ -10,6 +14,7 @@ import '../../state/app_state.dart';
 import '../entry_gate.dart';
 import '../pin_gate.dart';
 import '../widgets.dart';
+import 'bengkel_profile_screen.dart';
 import 'diagnostics_screen.dart';
 import 'escrow_screen.dart';
 import 'followup_settings_screen.dart';
@@ -217,6 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
+          scrollable: true,
           title: Text(title),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -277,6 +283,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
+          scrollable: true,
           title: const Text('Konfirmasi pemilik'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -496,6 +503,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         String? error;
         return StatefulBuilder(
           builder: (context, setLocal) => AlertDialog(
+            scrollable: true,
             title: const Text('Ganti PIN'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -596,6 +604,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 16),
         SectionCard(
+          title: 'Tampilan mudah',
+          subtitle: 'Untuk yang baru belajar memakai aplikasi. Berlaku di '
+              'perangkat ini.',
+          child: AnimatedBuilder(
+            animation: appState,
+            builder: (context, _) => Column(
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tampilan sederhana'),
+                  subtitle: const Text(
+                    'Hanya menampilkan menu utama. Menu Order, Supplier, '
+                    'Pengingat, dan Karyawan disembunyikan (datanya tetap '
+                    'aman).',
+                  ),
+                  value: appState.simpleMode,
+                  onChanged: appState.setSimpleMode,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tulisan besar'),
+                  subtitle: const Text('Semua tulisan diperbesar agar mudah '
+                      'dibaca.'),
+                  value: appState.largeText,
+                  onChanged: appState.setLargeText,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SectionCard(
           title: 'Identitas toko',
           child: Column(
             children: [
@@ -644,6 +684,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const StoresScreen()),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SectionCard(
+          title: 'Jenis bengkel',
+          subtitle:
+              'Radiator, mesin, kaki-kaki, kelistrikan & AC, body, '
+              'dan lainnya. Satu toko boleh memilih beberapa jenis.',
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.car_repair_outlined),
+            title: const Text('Atur jenis bengkel'),
+            subtitle: const Text(
+              'Jenis unit, kategori, contoh keluhan, dan contoh jasa',
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const BengkelProfileScreen()),
             ),
           ),
         ),
@@ -756,6 +815,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        if (appState.premium)
         SectionCard(
           title: 'Karyawan',
           subtitle:
@@ -1288,15 +1348,124 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('PusatkuPOS'),
+              Text('PusatkuPOS versi $appVersion'),
               const SizedBox(height: 4),
               Text(
-                'Aplikasi kasir dan stok untuk UMKM. Data tersimpan di perangkat ini dan tidak memerlukan internet.',
+                'Aplikasi kasir, servis, dan stok untuk bengkel. Data '
+                'tersimpan di perangkat ini dan tetap bisa dipakai tanpa '
+                'internet.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
+              const SizedBox(height: 8),
+              const _CrashReportTile(),
+              if (privacyPolicyUrl.trim().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: () async {
+                    final opened = await launchUrl(
+                      Uri.parse(privacyPolicyUrl.trim()),
+                      mode: LaunchMode.externalApplication,
+                    );
+                    if (!opened && context.mounted) {
+                      showSnack(
+                        context,
+                        'Halaman kebijakan privasi tidak bisa dibuka.',
+                        error: true,
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.privacy_tip_outlined),
+                  label: const Text('Kebijakan privasi'),
+                ),
+              ],
             ],
           ),
         ),
+      ],
+    );
+  }
+}
+
+/// Pengaturan laporan error: kirim otomatis ke pengembang (bila aplikasi
+/// terhubung ke server) atau salin manual untuk dikirim lewat WhatsApp.
+class _CrashReportTile extends StatefulWidget {
+  const _CrashReportTile();
+
+  @override
+  State<_CrashReportTile> createState() => _CrashReportTileState();
+}
+
+class _CrashReportTileState extends State<_CrashReportTile> {
+  bool _enabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    AppDatabase.instance.getSetting(crashUploadSettingKey).then((value) {
+      if (mounted) setState(() => _enabled = value != '0');
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reporter = CrashReporter.instance;
+    final pending = reporter.pendingCount;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (serviceConfigured)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Kirim laporan error otomatis'),
+            subtitle: const Text(
+              'Membantu pengembang memperbaiki masalah. Tanpa nama toko, '
+              'pelanggan, atau isi nota.',
+            ),
+            value: _enabled,
+            onChanged: (value) async {
+              setState(() => _enabled = value);
+              await AppDatabase.instance
+                  .setSetting(crashUploadSettingKey, value ? '1' : '0');
+              if (value) await reporter.upload();
+              if (mounted) setState(() {});
+            },
+          ),
+        Text(
+          pending == 0
+              ? 'Tidak ada laporan error yang tertunda.'
+              : '$pending laporan error belum terkirim.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (pending > 0)
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton.icon(
+                style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: reporter.exportText()),
+                  );
+                  if (context.mounted) {
+                    showSnack(
+                      context,
+                      'Laporan disalin. Tempel dan kirim ke penjual aplikasi.',
+                    );
+                  }
+                },
+                icon: const Icon(Icons.copy_outlined),
+                label: const Text('Salin laporan'),
+              ),
+              TextButton(
+                onPressed: () async {
+                  await reporter.clear();
+                  if (mounted) setState(() {});
+                },
+                child: const Text('Hapus laporan'),
+              ),
+            ],
+          ),
       ],
     );
   }

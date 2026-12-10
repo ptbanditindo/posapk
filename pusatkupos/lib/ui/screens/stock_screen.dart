@@ -4,13 +4,16 @@ import '../../core/dates.dart';
 import '../../core/money.dart';
 import '../../core/quantity.dart';
 import '../../data/app_database.dart';
+import '../../data/bengkel_profiles.dart';
 import '../../data/feature_flags.dart';
 import '../../data/models.dart';
 import '../../data/opname_service.dart';
+import '../../data/store_settings.dart';
 import '../../data/supplier_service.dart';
 import '../../state/app_state.dart';
 import '../../sync/sync_service.dart';
 import '../widgets.dart';
+import '../widgets/kategori_widgets.dart';
 
 class StockScreen extends StatefulWidget {
   const StockScreen({super.key});
@@ -23,6 +26,8 @@ class _StockScreenState extends State<StockScreen> {
   final _search = TextEditingController();
   Future<List<StockItem>>? _future;
   Future<List<OpnameHoldView>>? _holds;
+  List<String> _spesialisasi = const [];
+  String _filter = kategoriSemua;
 
   @override
   void initState() {
@@ -43,6 +48,10 @@ class _StockScreenState extends State<StockScreen> {
     setState(() {
       _future = AppDatabase.instance.listStock(query: _search.text);
       _holds = OpnameService.instance.pendingHolds();
+    });
+    StoreSettingsService.instance.read().then((settings) {
+      if (!mounted || settings == null) return;
+      setState(() => _spesialisasi = settings.spesialisasi);
     });
   }
 
@@ -73,6 +82,10 @@ class _StockScreenState extends State<StockScreen> {
         item: item,
         suppliers: suppliers,
         selectedSupplierIds: selected,
+        spesialisasi: _spesialisasi,
+        initialKategori:
+            item?.kategori ??
+            (_filter == kategoriSemua || _filter.isEmpty ? null : _filter),
       ),
     );
     if (input == null) return;
@@ -89,6 +102,9 @@ class _StockScreenState extends State<StockScreen> {
         stokMinimum: input.stokMinimum,
         satuan: input.satuan,
         desimal: input.desimal,
+        // Formulir tidak mengubah interval servis; nilai lama dipertahankan.
+        intervalBulan: item?.intervalBulan ?? 0,
+        kategori: input.kategori,
         actor: AppState.instance.operator,
         enqueue: (txn, id) => SyncService.instance.enqueueStock(id, txn: txn),
         enqueueMovement: (txn, movementId) =>
@@ -318,8 +334,15 @@ class _StockScreenState extends State<StockScreen> {
                   ),
                 );
               }
-              final rows = snapshot.data ?? const [];
-              if (rows.isEmpty) {
+              final all = snapshot.data ?? const <StockItem>[];
+              final filter =
+                  kategoriPresent(all.map((e) => e.kategori)).contains(_filter)
+                  ? _filter
+                  : kategoriSemua;
+              final rows = all
+                  .where((item) => kategoriMatches(item.kategori, filter))
+                  .toList();
+              if (all.isEmpty) {
                 return EmptyState(
                   title: 'Belum ada sparepart',
                   subtitle: 'Tambahkan barang agar bisa dipakai di kasir.',
@@ -332,96 +355,109 @@ class _StockScreenState extends State<StockScreen> {
                   ),
                 );
               }
-              return RefreshIndicator(
-                onRefresh: () async => _load(),
-                child: ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: rows.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final item = rows[index];
-                    return Card(
-                      child: ListTile(
-                        onTap: () => _openForm(item),
-                        leading: CircleAvatar(
-                          backgroundColor: item.negatif
-                              ? Theme.of(context).colorScheme.errorContainer
-                              : item.lowStock
-                                  ? Theme.of(context).colorScheme.errorContainer
-                                  : null,
-                          child: Icon(
-                            item.negatif
-                                ? Icons.error_outline
-                                : item.lowStock
-                                    ? Icons.warning_amber_outlined
-                                    : Icons.inventory_2_outlined,
-                          ),
-                        ),
-                        title: Text(item.nama),
-                        subtitle: Text(
-                          '${item.kode} · ${formatRupiah(item.hargaJualCents)}',
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Text(
-                                  item.jumlahLabel,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
+              return Column(
+                children: [
+                  KategoriFilterChips(
+                    values: all.map((item) => item.kategori),
+                    selected: filter,
+                    onSelected: (value) => setState(() => _filter = value),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  ),
+                  Expanded(
+                    child: RefreshIndicator(
+                      onRefresh: () async => _load(),
+                      child: ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: rows.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final item = rows[index];
+                          return Card(
+                            child: ListTile(
+                              onTap: () => _openForm(item),
+                              leading: CircleAvatar(
+                                backgroundColor: item.negatif
+                                    ? Theme.of(context).colorScheme.errorContainer
+                                    : item.lowStock
+                                        ? Theme.of(context).colorScheme.errorContainer
+                                        : null,
+                                child: Icon(
                                   item.negatif
-                                      ? 'negatif'
+                                      ? Icons.error_outline
                                       : item.lowStock
-                                          ? 'menipis'
-                                          : 'stok',
-                                  style: Theme.of(context).textTheme.bodySmall,
+                                          ? Icons.warning_amber_outlined
+                                          : Icons.inventory_2_outlined,
                                 ),
-                              ],
+                              ),
+                              title: Text(item.nama),
+                              subtitle: Text(
+                                '${item.kode} · ${formatRupiah(item.hargaJualCents)}'
+                                '${(item.kategori ?? '').isEmpty ? '' : ' · ${kategoriLabel(item.kategori)}'}',
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      Text(
+                                        item.jumlahLabel,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      Text(
+                                        item.negatif
+                                            ? 'negatif'
+                                            : item.lowStock
+                                                ? 'menipis'
+                                                : 'stok',
+                                        style: Theme.of(context).textTheme.bodySmall,
+                                      ),
+                                    ],
+                                  ),
+                                  PopupMenuButton<String>(
+                                    onSelected: (value) {
+                                      if (value == 'kartu') _showStockCard(item);
+                                      if (value == 'in') _stockIn(item);
+                                      if (value == 'out') _stockOut(item);
+                                      if (value == 'opname') _opname(item);
+                                    },
+                                    itemBuilder: (context) => [
+                                      const PopupMenuItem(
+                                        value: 'kartu',
+                                        child: Text('Kartu stok'),
+                                      ),
+                                      if (AppState.instance.can('stok_masuk'))
+                                        const PopupMenuItem(
+                                          value: 'in',
+                                          child: Text('Stok masuk'),
+                                        ),
+                                      if (AppState.instance.can('stok_keluar'))
+                                        const PopupMenuItem(
+                                          value: 'out',
+                                          child: Text('Stok keluar'),
+                                        ),
+                                      if (AppState.instance.can('opname'))
+                                        const PopupMenuItem(
+                                          value: 'opname',
+                                          child: Text('Opname'),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                              onLongPress: AppState.instance.can('stok_masuk')
+                                  ? () => _stockIn(item)
+                                  : null,
                             ),
-                            PopupMenuButton<String>(
-                              onSelected: (value) {
-                                if (value == 'kartu') _showStockCard(item);
-                                if (value == 'in') _stockIn(item);
-                                if (value == 'out') _stockOut(item);
-                                if (value == 'opname') _opname(item);
-                              },
-                              itemBuilder: (context) => [
-                                const PopupMenuItem(
-                                  value: 'kartu',
-                                  child: Text('Kartu stok'),
-                                ),
-                                if (AppState.instance.can('stok_masuk'))
-                                  const PopupMenuItem(
-                                    value: 'in',
-                                    child: Text('Stok masuk'),
-                                  ),
-                                if (AppState.instance.can('stok_keluar'))
-                                  const PopupMenuItem(
-                                    value: 'out',
-                                    child: Text('Stok keluar'),
-                                  ),
-                                if (AppState.instance.can('opname'))
-                                  const PopupMenuItem(
-                                    value: 'opname',
-                                    child: Text('Opname'),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                        onLongPress: AppState.instance.can('stok_masuk')
-                            ? () => _stockIn(item)
-                            : null,
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                ],
               );
             },
           ),
@@ -553,6 +589,7 @@ class StockInput {
     required this.satuan,
     required this.desimal,
     this.supplierIds = const {},
+    this.kategori,
   });
 
   final String kode;
@@ -564,6 +601,7 @@ class StockInput {
   final String satuan;
   final int desimal;
   final Set<int> supplierIds;
+  final String? kategori;
 }
 
 class _StockDialog extends StatefulWidget {
@@ -571,11 +609,15 @@ class _StockDialog extends StatefulWidget {
     this.item,
     this.suppliers = const [],
     this.selectedSupplierIds = const {},
+    this.spesialisasi = const [],
+    this.initialKategori,
   });
 
   final StockItem? item;
   final List<Map<String, Object?>> suppliers;
   final Set<int> selectedSupplierIds;
+  final List<String> spesialisasi;
+  final String? initialKategori;
 
   @override
   State<_StockDialog> createState() => _StockDialogState();
@@ -591,6 +633,7 @@ class _StockDialogState extends State<_StockDialog> {
   late final TextEditingController _satuan;
   int _desimal = 0;
   late final Set<int> _supplierIds = {...widget.selectedSupplierIds};
+  late String? _kategori = widget.initialKategori;
   String? _error;
 
   bool get _isOwner => AppState.instance.isOwner;
@@ -661,6 +704,7 @@ class _StockDialogState extends State<_StockDialog> {
         satuan: _satuan.text.trim().isEmpty ? 'pcs' : _satuan.text.trim(),
         desimal: _desimal,
         supplierIds: _supplierIds,
+        kategori: _kategori,
       ),
     );
   }
@@ -690,6 +734,12 @@ class _StockDialogState extends State<_StockDialog> {
                 labelText: 'Nama barang',
                 hintText: 'Contoh: Oli mesin 10W-40',
               ),
+            ),
+            const SizedBox(height: 10),
+            KategoriDropdown(
+              value: _kategori,
+              spesialisasi: widget.spesialisasi,
+              onChanged: (value) => setState(() => _kategori = value),
             ),
             const SizedBox(height: 10),
             if (_isOwner)
@@ -877,6 +927,7 @@ class _StockInDialogState extends State<_StockInDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: Text('Stok masuk: ${widget.item.nama}'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -969,6 +1020,7 @@ class _StockOutDialogState extends State<_StockOutDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: Text('Stok keluar: ${widget.item.nama}'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1061,6 +1113,7 @@ class _OpnameDialogState extends State<_OpnameDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: Text('Opname stok: ${widget.item.nama}'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

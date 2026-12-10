@@ -27,6 +27,10 @@ Future<void> main(List<String> arguments) async {
     )
     ..addCommand('seed-demo')
     ..addCommand(
+      'crashes',
+      ArgParser()..addOption('limit', defaultsTo: '20'),
+    )
+    ..addCommand(
       'identity',
       ArgParser()
         ..addOption('email', mandatory: true)
@@ -95,6 +99,9 @@ Future<void> main(List<String> arguments) async {
       case 'seed-demo':
         await _seedDemo(db);
         break;
+      case 'crashes':
+        await _printCrashes(db, command);
+        break;
       case 'identity':
         await _bindIdentity(db, command);
         break;
@@ -114,6 +121,41 @@ Future<void> main(List<String> arguments) async {
   } finally {
     if (command.name != 'serve') await db.close();
   }
+}
+
+/// Ringkasan laporan crash terbaru, dikelompokkan per jenis error dan
+/// versi aplikasi agar masalah terbesar terlihat lebih dulu.
+Future<void> _printCrashes(Database db, ArgResults command) async {
+  final limit = int.tryParse('${command['limit']}') ?? 20;
+  final groups = await db.query(
+    '''
+SELECT error_type, app_version, COUNT(*) AS jumlah, MAX(received_at) AS terakhir,
+  BOOL_OR(fatal) AS fatal
+FROM crash_reports
+GROUP BY error_type, app_version
+ORDER BY jumlah DESC, terakhir DESC
+LIMIT @limit
+''',
+    {'limit': limit},
+  );
+  final latest = await db.query(
+    '''
+SELECT id, received_at, app_version, platform, fatal, error_type, message, stack
+FROM crash_reports ORDER BY received_at DESC LIMIT @limit
+''',
+    {'limit': limit},
+  );
+  String iso(Object? value) =>
+      value is DateTime ? value.toUtc().toIso8601String() : '${value ?? ''}';
+  print(const JsonEncoder.withIndent('  ').convert({
+    'kelompok': [
+      for (final row in groups) {...row, 'terakhir': iso(row['terakhir'])},
+    ],
+    'terbaru': [
+      for (final row in latest)
+        {...row, 'received_at': iso(row['received_at'])},
+    ],
+  }));
 }
 
 Future<void> _seedDemo(Database db) async {

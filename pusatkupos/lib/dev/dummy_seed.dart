@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/dates.dart';
 import '../core/ids.dart';
@@ -11,7 +12,10 @@ import '../sync/crypto.dart';
 
 /// Data uji hanya aktif bila dibangun dengan
 /// `--dart-define=PUSATKU_DUMMY_SEED=true`.
-const bool dummySeedEnabled = bool.fromEnvironment('PUSATKU_DUMMY_SEED');
+/// Data dan akun uji tidak pernah aktif di build rilis, walau flag ikut
+/// terpasang saat build.
+const bool dummySeedEnabled =
+    !kReleaseMode && bool.fromEnvironment('PUSATKU_DUMMY_SEED');
 const String dummyRole = String.fromEnvironment('PUSATKU_DUMMY_ROLE');
 
 /// ID owner tetap untuk build uji agar akun karyawan lokal dapat dipakai tanpa

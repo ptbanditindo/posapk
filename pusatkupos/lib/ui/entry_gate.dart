@@ -129,6 +129,7 @@ Future<String?> _showOutboxDialog(
   return showDialog<String>(
     context: context,
     builder: (context) => AlertDialog(
+      scrollable: true,
       title: const Text('Masih ada data yang belum terkirim'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -362,6 +363,7 @@ Future<bool> _confirmOwnerPin(BuildContext context) async {
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
+        scrollable: true,
         title: const Text('Konfirmasi pemilik'),
         content: Column(
           mainAxisSize: MainAxisSize.min,

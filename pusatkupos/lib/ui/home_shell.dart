@@ -26,6 +26,7 @@ import 'screens/premium_screen.dart';
 import 'screens/reports_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/stock_screen.dart';
+import 'screens/store_setup_screen.dart';
 import 'screens/supplier_screen.dart';
 import 'widgets/health_surface.dart';
 import 'widgets/store_switcher.dart';
@@ -134,7 +135,23 @@ class _HomeShellState extends State<HomeShell>
     } catch (_) {
       // Registry toko belum siap; menu ganti toko tetap tersembunyi.
     }
+    await _maybeStoreSetup();
     await _checkDebtReminders();
+  }
+
+  /// Pemilik baru diminta mengisi nama bengkel dan jenis bengkel sekali.
+  Future<void> _maybeStoreSetup() async {
+    try {
+      if (!await needsStoreSetup() || !mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          fullscreenDialog: true,
+          builder: (_) => const StoreSetupScreen(),
+        ),
+      );
+    } catch (_) {
+      // Persiapan awal tidak boleh menghalangi pembukaan aplikasi.
+    }
   }
 
   /// Pengingat jatuh tempo H-3 dan lewat jatuh tempo (BD-21). Ditampilkan
@@ -288,12 +305,22 @@ class _HomeShellState extends State<HomeShell>
     'lihat_premium',
   ];
 
+  /// Order, Supplier, Pengingat pelanggan, Karyawan.
+  static const _advancedScreens = {5, 8, 9, 10};
+
   Operator? get _operator => AppState.instance.operator;
 
   /// Menu opsional disembunyikan mengikuti saklar fitur per toko. Fitur wajib
   /// tetap tampil walau data historis berasal dari masa fitur aktif.
   bool _featureAllows(int index) {
     final flags = FeatureFlagsService.instance;
+    // Tampilan sederhana menyembunyikan menu lanjutan; datanya tetap ada dan
+    // menu kembali muncul saat tampilan sederhana dimatikan.
+    if (AppState.instance.simpleMode && _advancedScreens.contains(index)) {
+      return false;
+    }
+    // Versi gratis tidak punya fitur karyawan.
+    if (index == 10 && !AppState.instance.premium) return false;
     return switch (index) {
       5 => flags.isEnabled(featureOrderKerja),
       8 => flags.supplierHubEnabled,
@@ -543,9 +570,11 @@ class _HomeShellState extends State<HomeShell>
           bottomNavigationBar: wide
               ? null
               : NavigationBar(
-                  selectedIndex: _position < 3 ? _position : 3,
+                  selectedIndex: _position < _shortcutCount(visible)
+                      ? _position
+                      : _shortcutCount(visible),
                   onDestinationSelected: (value) {
-                    if (value == 3) {
+                    if (value == _shortcutCount(visible)) {
                       _scaffoldKey.currentState?.openDrawer();
                     } else {
                       setState(() => _position = value);
@@ -569,6 +598,11 @@ class _HomeShellState extends State<HomeShell>
       },
     );
   }
+
+  /// Jumlah menu yang tampil langsung di bilah bawah sebelum "Menu lain".
+  /// Karyawan dengan kurang dari tiga menu tetap bisa membuka "Menu lain".
+  int _shortcutCount(List<int> visible) =>
+      visible.length < 3 ? visible.length : 3;
 
   Widget _buildDrawer(BuildContext context, List<int> visible) {
     final appState = AppState.instance;

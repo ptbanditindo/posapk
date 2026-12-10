@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show HttpConnectionInfo;
+import 'dart:io' show HttpConnectionInfo, stdout;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -33,6 +33,10 @@ class RelayServer {
   final GoogleTokenVerifier? google;
   final RateLimiter _googleRateLimit = RateLimiter(
     max: 20,
+    window: const Duration(minutes: 5),
+  );
+  final RateLimiter _crashRateLimit = RateLimiter(
+    max: 30,
     window: const Duration(minutes: 5),
   );
   final RateLimiter _employeeRateLimit = RateLimiter(
@@ -81,6 +85,8 @@ class RelayServer {
     _router.post('/relay/manage/invites', _createInvite);
     _router.get('/relay/manage/devices', _manageDevices);
     _router.post('/relay/manage/devices/<id>/revoke', _revokeDevice);
+    _router.post('/relay/account/delete', _deleteAccount);
+    _router.post('/relay/crash', _crashReports);
     _router.get('/relay/admin/license-public-key', _licensePublicKey);
     _router.post('/relay/admin/owners', _adminCreateOwner);
     _router.get('/relay/admin/identities', _adminIdentities);
@@ -3058,6 +3064,101 @@ LIMIT @limit OFFSET @offset
     );
     return _json(200, {'ok': true});
   }
+
+  /// Menghapus akun pemilik beserta seluruh datanya di relay (syarat Play
+  /// Store): lisensi, perangkat, kunci toko, amplop sinkron, snapshot, arsip,
+  /// akun karyawan, dan kaitan email Google. Hanya perangkat pemilik yang sah
+  /// atau admin. `confirm` wajib sama dengan `owner_id` agar tidak terpanggil
+  /// tanpa sengaja. Data di perangkat pengguna tidak disentuh.
+  Future<Response> _deleteAccount(Request request) async {
+    final body = await _body(request);
+    final ownerId = '${body['owner_id'] ?? ''}'.trim();
+    final auth = await _manageAuth(request, ownerId);
+    if (auth == null) {
+      return _error(401, 'Sesi perangkat pemilik tidak valid.');
+    }
+    if ('${body['confirm'] ?? ''}'.trim() != ownerId) {
+      return _error(
+        400,
+        'Konfirmasi penghapusan tidak cocok.',
+        code: 'confirm_mismatch',
+      );
+    }
+    final deleted = await db.tx((tx) async {
+      // owner_identities juga ikut terhapus lewat cascade; dihapus eksplisit
+      // agar email tidak tertinggal bila skema lama belum punya cascade.
+      await tx.execute(
+        'DELETE FROM owner_identities WHERE owner_id = @owner',
+        {'owner': ownerId},
+      );
+      return tx.execute(
+        'DELETE FROM owners WHERE owner_id = @owner',
+        {'owner': ownerId},
+      );
+    });
+    if (deleted == 0) {
+      return _error(404, 'Akun tidak ditemukan.', code: 'not_found');
+    }
+    stdout.writeln(
+      'account.deleted owner=${_maskId(ownerId)} by=${auth['kind']}',
+    );
+    return _json(200, {'ok': true, 'deleted': true});
+  }
+
+  /// Laporan crash anonim dari aplikasi. Tidak memerlukan token (crash bisa
+  /// terjadi sebelum perangkat terdaftar), jadi dibatasi per IP dan ukuran
+  /// setiap kolom dipotong. Laporan lebih dari 90 hari dibuang.
+  Future<Response> _crashReports(Request request) async {
+    if (!_crashRateLimit.allow(_clientIp(request))) {
+      return _error(429, 'Terlalu banyak laporan.', code: 'rate_limited');
+    }
+    final body = await _body(request);
+    final raw = body['reports'];
+    if (raw is! List || raw.isEmpty) {
+      return _error(400, 'reports wajib berupa daftar.', code: 'invalid');
+    }
+    String cut(Object? value, int max) {
+      final text = '${value ?? ''}';
+      return text.length <= max ? text : text.substring(0, max);
+    }
+
+    var stored = 0;
+    for (final item in raw.take(20)) {
+      if (item is! Map) continue;
+      final id = cut(item['id'], 64).trim();
+      if (id.isEmpty) continue;
+      final logs = item['logs'] is List
+          ? [for (final log in (item['logs'] as List).take(30)) cut(log, 120)]
+          : const <String>[];
+      stored += await db.execute(
+        '''
+INSERT INTO crash_reports (id, occurred_at, app_version, platform, fatal,
+  error_type, message, stack, logs)
+VALUES (@id, @occurred, @version, @platform, @fatal, @type, @message, @stack,
+  @logs::jsonb)
+ON CONFLICT (id) DO NOTHING
+''',
+        {
+          'id': id,
+          'occurred': DateTime.tryParse(cut(item['time'], 40))?.toUtc(),
+          'version': cut(item['app_version'], 32),
+          'platform': cut(item['platform'], 16),
+          'fatal': item['fatal'] == true,
+          'type': cut(item['error_type'], 120),
+          'message': cut(item['message'], 1000),
+          'stack': cut(item['stack'], 8000),
+          'logs': jsonEncode(logs),
+        },
+      );
+    }
+    await db.execute(
+      "DELETE FROM crash_reports WHERE received_at < now() - interval '90 days'",
+    );
+    return _json(200, {'ok': true, 'stored': stored});
+  }
+
+  String _maskId(String id) =>
+      id.length <= 4 ? '****' : '${id.substring(0, 4)}****';
 
   Future<Response> _licensePublicKey(Request request) async {
     if (!_admin(request)) return _error(401, 'Admin token diperlukan.');

@@ -41,6 +41,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
   bool _hasMore = false;
   bool _loadingMore = false;
 
+  /// Rincian lengkap disembunyikan pada tampilan sederhana sampai diminta.
+  late bool _showDetail = !AppState.instance.simpleMode;
+
   static const _typeLabels = {
     'jual_sparepart': 'Jual sparepart',
     'servis_langsung': 'Servis langsung',
@@ -266,14 +269,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Row(
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Expanded(
-              child: Text(
-                'Laporan',
-                style: Theme.of(context).textTheme.headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
+            Text(
+              'Laporan',
+              style: Theme.of(context).textTheme.headlineSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
             ),
             if (AppState.instance.isOwner)
               OutlinedButton.icon(
@@ -344,6 +349,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                _simpleSummary(context, summary),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () => setState(() => _showDetail = !_showDetail),
+                  icon: Icon(
+                    _showDetail ? Icons.expand_less : Icons.expand_more,
+                  ),
+                  label: Text(
+                    _showDetail
+                        ? 'Sembunyikan rincian'
+                        : 'Lihat rincian lengkap',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (_showDetail) ...[
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final width = constraints.maxWidth >= 760
@@ -686,8 +706,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       : Column(
                           children: summary.cashByMethod.entries
                               .map(
-                                (entry) =>
-                                    _line(entry.key, formatRupiah(entry.value)),
+                                (entry) => _line(
+                                  _metodeLabel(entry.key),
+                                  formatRupiah(entry.value),
+                                ),
                               )
                               .toList(),
                         ),
@@ -737,11 +759,84 @@ class _ReportsScreenState extends State<ReportsScreen> {
                           ],
                         ),
                 ),
+                ],
               ],
             );
           },
         ),
       ],
+    );
+  }
+
+  static String _metodeLabel(String value) => switch (value.toUpperCase()) {
+        'CASH' => 'Tunai',
+        'TRANSFER' => 'Transfer',
+        _ => value,
+      };
+
+  /// Empat angka yang paling sering ditanyakan pemilik, dengan bahasa
+  /// sehari-hari.
+  Widget _simpleSummary(BuildContext context, ReportSummary summary) {
+    final theme = Theme.of(context);
+    final uangMasuk = summary.cashByMethod.values.fold<int>(
+      0,
+      (sum, value) => sum + value,
+    );
+    final laba =
+        summary.labaKotorNetCents - summary.komisiCents - summary.gajiCents;
+    Widget item(String label, String value, {Color? color, String? note}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: theme.textTheme.titleMedium),
+            Text(
+              value,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
+            if (note != null) Text(note, style: theme.textTheme.bodySmall),
+          ],
+        ),
+      );
+    }
+
+    return SectionCard(
+      title: 'Ringkasan',
+      subtitle: '${summary.transaksi} nota',
+      child: Column(
+        children: [
+          item(
+            'Penjualan',
+            formatRupiah(summary.totalNetCents),
+            note: 'Sudah dikurangi barang yang dikembalikan',
+          ),
+          const Divider(height: 1),
+          item(
+            'Uang masuk',
+            formatRupiah(uangMasuk),
+            color: Colors.green.shade700,
+            note: 'Tunai dan transfer yang diterima',
+          ),
+          const Divider(height: 1),
+          item(
+            'Belum dibayar pelanggan',
+            formatRupiah(summary.piutangCents),
+            color: summary.piutangCents > 0 ? theme.colorScheme.error : null,
+          ),
+          if (AppState.instance.isOwner) ...[
+            const Divider(height: 1),
+            item(
+              'Perkiraan laba',
+              formatRupiah(laba),
+              note: 'Setelah modal barang, komisi, dan gaji',
+            ),
+          ],
+        ],
+      ),
     );
   }
 

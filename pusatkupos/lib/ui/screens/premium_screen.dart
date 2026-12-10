@@ -11,10 +11,12 @@ import '../../data/device_service.dart';
 import '../../data/google_auth_service.dart';
 import '../../data/license_service.dart';
 import '../../data/owner_access_api.dart';
+import '../../data/pin_service.dart';
 import '../../data/reconciliation_service.dart';
 import '../../data/store_settings.dart';
 import '../../state/app_state.dart';
 import '../../sync/sync_service.dart';
+import '../entry_gate.dart';
 import '../upload_backup_dialog.dart';
 import '../widgets.dart';
 import 'sync_conflicts_screen.dart';
@@ -237,6 +239,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: const Text('Kode hubungkan perangkat'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -375,6 +378,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Pasang lisensi server'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -575,6 +579,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
           title: const Text('Perangkat karyawan'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -807,6 +812,7 @@ class _PremiumScreenState extends State<PremiumScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('Pulihkan akses dengan kode'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -870,8 +876,10 @@ class _PremiumScreenState extends State<PremiumScreen> {
     );
   }
 
+  /// Fitur karyawan hanya untuk premium; versi gratis tidak menampilkannya.
   bool get _canManageAccounts =>
-      AppState.instance.isOwner || AppState.instance.can('kelola_akun');
+      AppState.instance.premium &&
+      (AppState.instance.isOwner || AppState.instance.can('kelola_akun'));
   bool get _canManageDevices =>
       AppState.instance.isOwner || AppState.instance.can('kelola_perangkat');
   bool get _canManageLicense =>
@@ -1302,9 +1310,103 @@ class _PremiumScreenState extends State<PremiumScreen> {
             ],
           ),
         ),
+        if (AppState.instance.isOwner) ...[
+          const SizedBox(height: 12),
+          SectionCard(
+            title: 'Hapus akun',
+            subtitle: 'Menghapus akun pemilik dan semua data toko yang '
+                'tersimpan di server secara permanen.',
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _busy ? null : _deleteAccount,
+                icon: const Icon(Icons.person_remove_outlined),
+                label: const Text('Hapus akun saya'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                ),
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
       ],
     );
+  }
+
+  /// Hapus akun (syarat Play Store): menghapus akun dan data server, lalu
+  /// menawarkan penghapusan data di perangkat lewat reset perangkat.
+  Future<void> _deleteAccount() async {
+    final api = await _ownerApi();
+    if (!mounted) return;
+    if (api == null) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Tidak ada akun di server'),
+          content: const Text(
+            'Perangkat ini tidak terhubung ke akun server, jadi tidak ada data '
+            'toko Anda yang tersimpan di server dari perangkat ini.\n\n'
+            'Untuk menghapus data di perangkat ini, pakai Pengaturan > '
+            'Reset perangkat.',
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Mengerti'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    final confirm = await showDialog<String>(
+      context: context,
+      builder: (_) => const _DeleteAccountDialog(),
+    );
+    if (confirm == null || !mounted) return;
+    if (!await PinService.instance.verify(confirm)) {
+      if (mounted) {
+        showSnack(context, 'PIN pemilik salah. Akun tidak dihapus.',
+            error: true);
+      }
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await api.deleteAccount();
+    } catch (error) {
+      if (mounted) {
+        setState(() => _busy = false);
+        showSnack(context, 'Akun gagal dihapus: $error', error: true);
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    final resetNow = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Akun sudah dihapus'),
+        content: const Text(
+          'Akun dan semua data toko di server sudah dihapus. Data di perangkat '
+          'ini masih ada.\n\nHapus juga data di perangkat ini sekarang? '
+          'Buat cadangan lebih dulu bila masih memerlukannya.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Simpan data di perangkat'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Hapus data perangkat'),
+          ),
+        ],
+      ),
+    );
+    if (resetNow == true && mounted) await resetDeviceSession(context);
   }
 
   String get _lastSyncLabel {
@@ -1670,4 +1772,83 @@ List<String> _decodeList(String raw) {
     if (decoded is List) return decoded.map((item) => '$item').toList();
   } catch (_) {}
   return const [];
+}
+
+/// Konfirmasi hapus akun: pengguna mengetik HAPUS dan PIN pemilik. Dialog
+/// mengembalikan PIN bila konfirmasi lengkap.
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _word = TextEditingController();
+  final _pin = TextEditingController();
+
+  @override
+  void dispose() {
+    _word.dispose();
+    _pin.dispose();
+    super.dispose();
+  }
+
+  bool get _ready =>
+      _word.text.trim().toUpperCase() == 'HAPUS' && _pin.text.trim().isNotEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Hapus akun secara permanen?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Yang dihapus dari server dan tidak bisa dikembalikan:\n'
+            '• akun pemilik dan kaitan email Google\n'
+            '• lisensi premium dan semua perangkat terhubung\n'
+            '• akun karyawan\n'
+            '• data sinkronisasi, snapshot, dan arsip nota\n\n'
+            'Langganan Google Play tidak berhenti otomatis. Batalkan sendiri '
+            'di aplikasi Play Store > Pembayaran & langganan.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _word,
+            textCapitalization: TextCapitalization.characters,
+            decoration: const InputDecoration(
+              labelText: 'Ketik HAPUS untuk melanjutkan',
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _pin,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'PIN pemilik'),
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed:
+              _ready ? () => Navigator.pop(context, _pin.text.trim()) : null,
+          child: const Text('Hapus akun'),
+        ),
+      ],
+    );
+  }
 }

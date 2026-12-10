@@ -1128,6 +1128,7 @@ class _PaymentDialogState extends State<_PaymentDialog> {
     final cents = _bayarCents;
     final sisa = cents == null ? null : widget.totalCents - cents;
     return AlertDialog(
+      scrollable: true,
       title: const Text('Jadikan nota'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1216,6 +1217,7 @@ class _ApprovalDialogState extends State<_ApprovalDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: const Text('Persetujuan diperlukan'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

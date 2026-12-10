@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../core/money.dart';
 import '../../data/app_database.dart';
+import '../../data/bengkel_profiles.dart';
 import '../../data/models.dart';
+import '../../data/store_settings.dart';
 import '../../state/app_state.dart';
 import '../../sync/sync_service.dart';
 import '../widgets.dart';
+import '../widgets/kategori_widgets.dart';
 
 class JasaScreen extends StatefulWidget {
   const JasaScreen({super.key});
@@ -16,6 +19,8 @@ class JasaScreen extends StatefulWidget {
 
 class _JasaScreenState extends State<JasaScreen> {
   Future<List<ServiceCatalog>>? _future;
+  List<String> _spesialisasi = const [];
+  String _filter = kategoriSemua;
 
   @override
   void initState() {
@@ -35,6 +40,10 @@ class _JasaScreenState extends State<JasaScreen> {
     setState(() {
       _future = AppDatabase.instance.listCatalog();
     });
+    StoreSettingsService.instance.read().then((settings) {
+      if (!mounted || settings == null) return;
+      setState(() => _spesialisasi = settings.spesialisasi);
+    });
   }
 
   Future<void> _openForm([ServiceCatalog? item]) async {
@@ -44,7 +53,13 @@ class _JasaScreenState extends State<JasaScreen> {
     }
     final input = await showDialog<CatalogInput>(
       context: context,
-      builder: (_) => _CatalogDialog(item: item),
+      builder: (_) => _CatalogDialog(
+        item: item,
+        spesialisasi: _spesialisasi,
+        initialKategori:
+            item?.kategori ??
+            (_filter == kategoriSemua || _filter.isEmpty ? null : _filter),
+      ),
     );
     if (input == null) return;
     try {
@@ -54,6 +69,7 @@ class _JasaScreenState extends State<JasaScreen> {
         hargaCents: input.hargaCents,
         hargaModalCents: input.hargaModalCents,
         intervalBulan: input.intervalBulan,
+        kategori: input.kategori,
         actor: AppState.instance.operator,
         enqueue: (txn, id) =>
             SyncService.instance.enqueueCatalog(id, txn: txn),
@@ -99,8 +115,15 @@ class _JasaScreenState extends State<JasaScreen> {
               if (snapshot.connectionState == ConnectionState.waiting) {
                 return const Center(child: CircularProgressIndicator());
               }
-              final rows = snapshot.data ?? const [];
-              if (rows.isEmpty) {
+              final all = snapshot.data ?? const <ServiceCatalog>[];
+              final filter =
+                  kategoriPresent(all.map((e) => e.kategori)).contains(_filter)
+                  ? _filter
+                  : kategoriSemua;
+              final rows = all
+                  .where((item) => kategoriMatches(item.kategori, filter))
+                  .toList();
+              if (all.isEmpty) {
                 return EmptyState(
                   title: 'Belum ada tarif jasa',
                   subtitle: 'Tambahkan jasa agar cepat dipilih di kasir.',
@@ -114,45 +137,58 @@ class _JasaScreenState extends State<JasaScreen> {
                       : null,
                 );
               }
-              return RefreshIndicator(
-                onRefresh: () async => _load(),
-                child: ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: rows.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) {
-                    final item = rows[index];
-                    return Card(
-                      child: ListTile(
-                        onTap: AppState.instance.isOwner ||
-                                AppState.instance.can('ubah_harga_jasa')
-                            ? () => _openForm(item)
-                            : null,
-                        leading: const CircleAvatar(
-                          child: Icon(Icons.build_outlined),
-                        ),
-                        title: Text(item.nama),
-                        subtitle: AppState.instance.isOwner
-                            ? Text(
-                                'Modal ${formatRupiah(item.hargaModalCents)}'
-                                '${item.intervalBulan > 0 ? ' · tiap ${item.intervalBulan} bulan' : ''}',
-                              )
-                            : item.intervalBulan > 0
-                                ? Text('${item.intervalBulan} bulan')
-                                : null,
-                        trailing: Text(
-                          formatRupiah(item.hargaCents),
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+              return Column(
+                children: [
+                  KategoriFilterChips(
+                    values: all.map((item) => item.kategori),
+                    selected: filter,
+                    onSelected: (value) => setState(() => _filter = value),
+                  ),
+                  Expanded(child: _list(rows)),
+                ],
               );
             },
           ),
         ),
       ],
+    );
+  }
+
+  Widget _list(List<ServiceCatalog> rows) {
+    return RefreshIndicator(
+      onRefresh: () async => _load(),
+      child: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: rows.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final item = rows[index];
+          return Card(
+            child: ListTile(
+              onTap:
+                  AppState.instance.isOwner ||
+                      AppState.instance.can('ubah_harga_jasa')
+                  ? () => _openForm(item)
+                  : null,
+              leading: const CircleAvatar(child: Icon(Icons.build_outlined)),
+              title: Text(item.nama),
+              subtitle: Text(
+                [
+                  kategoriLabel(item.kategori),
+                  if (AppState.instance.isOwner)
+                    'Modal ${formatRupiah(item.hargaModalCents)}',
+                  if (item.intervalBulan > 0)
+                    'tiap ${item.intervalBulan} bulan',
+                ].join(' · '),
+              ),
+              trailing: Text(
+                formatRupiah(item.hargaCents),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -163,18 +199,26 @@ class CatalogInput {
     this.hargaCents, {
     this.hargaModalCents = 0,
     this.intervalBulan = 0,
+    this.kategori,
   });
 
   final String nama;
   final int hargaCents;
   final int hargaModalCents;
   final int intervalBulan;
+  final String? kategori;
 }
 
 class _CatalogDialog extends StatefulWidget {
-  const _CatalogDialog({this.item});
+  const _CatalogDialog({
+    this.item,
+    this.spesialisasi = const [],
+    this.initialKategori,
+  });
 
   final ServiceCatalog? item;
+  final List<String> spesialisasi;
+  final String? initialKategori;
 
   @override
   State<_CatalogDialog> createState() => _CatalogDialogState();
@@ -185,6 +229,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
   late final TextEditingController _harga;
   late final TextEditingController _modal;
   late final TextEditingController _interval;
+  late String? _kategori = widget.initialKategori;
   String? _error;
 
   bool get _isOwner => AppState.instance.isOwner;
@@ -222,6 +267,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      scrollable: true,
       title: Text(widget.item == null ? 'Jasa baru' : 'Ubah jasa'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -233,6 +279,12 @@ class _CatalogDialogState extends State<_CatalogDialog> {
               labelText: 'Nama jasa',
               hintText: 'Contoh: Ganti oli mesin',
             ),
+          ),
+          const SizedBox(height: 10),
+          KategoriDropdown(
+            value: _kategori,
+            spesialisasi: widget.spesialisasi,
+            onChanged: (value) => setState(() => _kategori = value),
           ),
           const SizedBox(height: 10),
           TextField(
@@ -317,6 +369,7 @@ class _CatalogDialogState extends State<_CatalogDialog> {
                 harga,
                 hargaModalCents: modal,
                 intervalBulan: interval,
+                kategori: _kategori,
               ),
             );
           },

@@ -158,9 +158,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
+                  SizedBox(
+                    width: double.infinity,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -188,8 +192,6 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       icon: const Icon(Icons.request_quote_outlined),
                       label: const Text('Daftar estimasi'),
                     ),
-                  if (FeatureFlagsService.instance.isEnabled(featureEstimasi))
-                    const SizedBox(width: 8),
                   FilledButton.icon(
                     onPressed: canCreate ? () => _create(data) : null,
                     icon: const Icon(Icons.add),

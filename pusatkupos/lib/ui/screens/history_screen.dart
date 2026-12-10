@@ -129,6 +129,24 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
   }
 
+  bool get _isToday {
+    final range = _range;
+    if (range == null) return false;
+    final now = DateTime.now();
+    bool same(DateTime a) =>
+        a.year == now.year && a.month == now.month && a.day == now.day;
+    return same(range.start) && same(range.end);
+  }
+
+  void _toggleToday() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    setState(
+      () => _range = _isToday ? null : DateTimeRange(start: today, end: today),
+    );
+    _reload();
+  }
+
   Future<void> _pickRange() async {
     final now = DateTime.now();
     final picked = await showDateRangePicker(
@@ -186,6 +204,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  FilterChip(
+                    label: const Text('Hari ini'),
+                    selected: _isToday,
+                    onSelected: (_) => _toggleToday(),
+                  ),
                   ChoiceChip(
                     label: const Text('Semua nota'),
                     selected: !_onlyReceivable,
@@ -205,14 +228,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   FilterChip(
                     avatar: const Icon(Icons.date_range_outlined, size: 18),
                     label: Text(
-                      _range == null
-                          ? 'Pilih rentang tanggal'
+                      _range == null || _isToday
+                          ? 'Pilih tanggal'
                           : '${dateId.format(_range!.start)} - '
                               '${dateId.format(_range!.end)}',
                     ),
-                    selected: _range != null,
+                    selected: _range != null && !_isToday,
                     onSelected: (_) => _pickRange(),
-                    onDeleted: _range == null
+                    onDeleted: _range == null || _isToday
                         ? null
                         : () {
                             setState(() => _range = null);
@@ -272,87 +295,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
             );
           }
           final row = _rows[index];
-          return Card(
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              onTap: () => _openRow(row),
-              leading: CircleAvatar(
-                backgroundColor: row.isVoid
-                    ? Theme.of(context).colorScheme.errorContainer
-                    : row.purged
-                        ? Theme.of(context).colorScheme.secondaryContainer
-                        : null,
-                child: Icon(
-                  row.isVoid
-                      ? Icons.block_outlined
-                      : row.purged
-                          ? Icons.inventory_2_outlined
-                          : Icons.receipt_long_outlined,
-                ),
-              ),
-              title: Text(
-                row.customerNama.isEmpty ? row.noNota : row.customerNama,
-              ),
-              subtitle: Text(
-                row.purged
-                    ? '${row.noNota} · Ada di arsip\n'
-                        '${dateTimeId.format(row.waktu)}'
-                    : '${row.noNota} · '
-                        '${_jenisLabels[row.jenisTransaksi] ?? row.jenisTransaksi}'
-                        '${row.unitLabel.isEmpty ? '' : ' · ${row.unitLabel}'}\n'
-                        '${dateTimeId.format(row.waktu)}'
-                        '${row.bergaransi ? ' · Garansi ${_warrantyLabel(row.warrantyStatus)}' : ''}'
-                        '${row.jatuhTempoLewat ? ' · Jatuh tempo' : ''}',
-              ),
-              isThreeLine: true,
-              trailing: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    formatRupiah(row.totalCents),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  if (row.purged)
-                    Text(
-                      'Arsip',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                    )
-                  else if (row.isVoid)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.errorContainer,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'Dibatalkan',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onErrorContainer,
-                        ),
-                      ),
-                    )
-                  else
-                    Text(
-                      _statusBayarLabel(row.statusBayar),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  if (row.syncStatus.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    _SyncStatusBadge(status: row.syncStatus),
-                  ],
-                ],
-              ),
-            ),
+          return _HistoryCard(
+            row: row,
+            onTap: () => _openRow(row),
+            detail: row.purged
+                ? 'Ada di arsip'
+                : '${_jenisLabels[row.jenisTransaksi] ?? row.jenisTransaksi}'
+                    '${row.unitLabel.isEmpty ? '' : ' · ${row.unitLabel}'}',
+            extra: [
+              if (!row.purged && row.bergaransi)
+                'Garansi ${_warrantyLabel(row.warrantyStatus)}',
+              if (row.jatuhTempoLewat) 'Lewat jatuh tempo',
+            ],
+            status: row.purged
+                ? 'Arsip'
+                : row.isVoid
+                    ? 'Dibatalkan'
+                    : _statusBayarLabel(row.statusBayar),
           );
         },
       ),
@@ -744,6 +703,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         builder: (context, setDialogState) {
           String? error;
           return AlertDialog(
+            scrollable: true,
             title: const Text('Terima pelunasan'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -820,6 +780,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
           title: const Text('Koreksi total nota'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1108,8 +1069,12 @@ class _RecordDetailSheetState extends State<_RecordDetailSheet> {
                         style: Theme.of(context).textTheme.titleLarge
                             ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                      Text(record.customerNama),
-                      Text(record.unitLabel),
+                      Text(
+                        record.customerNama.isEmpty
+                            ? 'Pelanggan umum'
+                            : record.customerNama,
+                      ),
+                      if (record.unitLabel.isNotEmpty) Text(record.unitLabel),
                     ],
                   ),
                 ),
@@ -1180,6 +1145,18 @@ class _RecordDetailSheetState extends State<_RecordDetailSheet> {
                 ],
               ),
             ),
+            if (detail.sisaCents > 0 && !record.isVoid) ...[
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _available('settle', onSettle)
+                    ? () => _run('settle', onSettle!)
+                    : null,
+                icon: _actionIcon('settle', Icons.payments_outlined),
+                label: Text(
+                  'Terima pelunasan (sisa ${formatRupiah(detail.sisaCents)})',
+                ),
+              ),
+            ],
             if (detail.corrections.isNotEmpty) ...[
               const SizedBox(height: 12),
               SectionCard(
@@ -1378,18 +1355,6 @@ class _RecordDetailSheetState extends State<_RecordDetailSheet> {
                   ),
                 ),
               ),
-            if (detail.sisaCents > 0 && !record.isVoid) ...[
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: _available('settle', onSettle)
-                    ? () => _run('settle', onSettle!)
-                    : null,
-                icon: _actionIcon('settle', Icons.payments_outlined),
-                label: Text(
-                  'Terima pelunasan (sisa ${formatRupiah(detail.sisaCents)})',
-                ),
-              ),
-            ],
             if (record.keluhan.trim().isNotEmpty) ...[
               const SizedBox(height: 12),
               SectionCard(title: 'Keluhan', child: Text(record.keluhan)),
@@ -1630,6 +1595,115 @@ class _ReturnRequest {
   final String alasan;
   final String requestId;
   final String metodeRefund;
+}
+
+/// Kartu nota yang mudah dibaca: nama dan nominal besar di baris atas,
+/// nomor nota dan tanggal di bawahnya, status sebagai label.
+class _HistoryCard extends StatelessWidget {
+  const _HistoryCard({
+    required this.row,
+    required this.onTap,
+    required this.detail,
+    required this.extra,
+    required this.status,
+  });
+
+  final ServiceRecordSummary row;
+  final VoidCallback onTap;
+  final String detail;
+  final List<String> extra;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (statusBg, statusFg) = row.isVoid
+        ? (scheme.errorContainer, scheme.onErrorContainer)
+        : row.statusBayar.toUpperCase() == 'KREDIT'
+            ? (scheme.tertiaryContainer, scheme.onTertiaryContainer)
+            : (scheme.secondaryContainer, scheme.onSecondaryContainer);
+    // Status sinkron hanya ditampilkan bila bermasalah agar tidak
+    // membingungkan pengguna yang tidak memakai sinkronisasi.
+    final syncProblem =
+        row.syncStatus == 'failed' || row.syncStatus == 'dead_letter';
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      row.customerNama.isEmpty
+                          ? 'Pelanggan umum'
+                          : row.customerNama,
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    formatRupiah(row.totalCents),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      decoration:
+                          row.isVoid ? TextDecoration.lineThrough : null,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(detail, style: theme.textTheme.bodyMedium),
+              Text(
+                '${row.noNota} · ${dateTimeId.format(row.waktu)}',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  _label(status, statusBg, statusFg),
+                  for (final item in extra)
+                    _label(
+                      item,
+                      scheme.surfaceContainerHighest,
+                      scheme.onSurfaceVariant,
+                    ),
+                  if (syncProblem) _SyncStatusBadge(status: row.syncStatus),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _label(String text, Color background, Color foreground) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: foreground,
+        ),
+      ),
+    );
+  }
 }
 
 class _SyncStatusBadge extends StatelessWidget {

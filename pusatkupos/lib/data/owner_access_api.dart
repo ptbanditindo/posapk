@@ -102,6 +102,17 @@ class OwnerApi {
     return _rows(await _json(response));
   }
 
+  /// Menghapus permanen akun pemilik dan seluruh datanya di server.
+  /// Data di perangkat ini tidak disentuh.
+  Future<void> deleteAccount() async {
+    final response = await http.post(
+      _uri('/relay/account/delete'),
+      headers: _headers,
+      body: jsonEncode({'owner_id': ownerId, 'confirm': ownerId}),
+    );
+    await _json(response);
+  }
+
   Future<void> revokeDevice(String deviceId) async {
     final response = await http.post(
       _uri('/relay/manage/devices/$deviceId/revoke', {'owner_id': ownerId}),

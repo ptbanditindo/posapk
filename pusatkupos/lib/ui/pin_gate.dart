@@ -169,6 +169,7 @@ class _PinGateState extends State<PinGate> {
       barrierDismissible: false,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
           title: const Text('PIN perlu diperbarui'),
           content: Column(
             mainAxisSize: MainAxisSize.min,

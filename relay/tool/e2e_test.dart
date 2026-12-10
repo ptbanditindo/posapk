@@ -713,6 +713,62 @@ Future<void> main() async {
   r = await _request('GET', '/relay/manage/accounts?owner_id=owner_demo', token: empToken);
   _expect('karyawan owner lain tidak bisa baca akun', r.status, 401);
 
+  // 16b. Laporan crash anonim.
+  final crashId = 'e2e-crash-$_run';
+  r = await _request('POST', '/relay/crash', body: {
+    'reports': [
+      {
+        'id': crashId,
+        'time': DateTime.now().toUtc().toIso8601String(),
+        'app_version': '1.0.0+1',
+        'platform': 'android',
+        'fatal': false,
+        'error_type': 'StateError',
+        'message': 'uji e2e',
+        'stack': '#0 main',
+        'logs': ['startup.ok'],
+      },
+    ],
+  });
+  _expect('laporan crash diterima 200', r.status, 200);
+  _check('laporan crash tersimpan', r.text.contains('"stored":1'), r.text);
+  r = await _request('POST', '/relay/crash', body: {
+    'reports': [
+      {'id': crashId, 'message': 'duplikat'},
+    ],
+  });
+  _check('laporan crash ganda diabaikan', r.text.contains('"stored":0'), r.text);
+  r = await _request('POST', '/relay/crash', body: {'reports': 'bukan daftar'});
+  _expect('laporan crash tidak valid ditolak', r.status, 400);
+
+  // 17. Hapus akun (syarat Play Store).
+  r = await _request('POST', '/relay/account/delete', token: empToken, body: {
+    'owner_id': _ownerId,
+    'confirm': _ownerId,
+  });
+  _expect('karyawan tidak bisa menghapus akun pemilik', r.status, 401);
+  r = await _request('POST', '/relay/account/delete', token: dev1Token, body: {
+    'owner_id': _ownerId,
+    'confirm': 'salah',
+  });
+  _expect('konfirmasi salah ditolak', r.status, 400);
+  r = await _request('POST', '/relay/account/delete', token: dev1Token, body: {
+    'owner_id': _ownerId,
+    'confirm': _ownerId,
+  });
+  _expect('pemilik menghapus akun 200', r.status, 200);
+  r = await _request(
+    'GET',
+    '/relay/manage/devices?owner_id=$_ownerId',
+    token: dev1Token,
+  );
+  _expect('perangkat pemilik tidak berlaku setelah akun dihapus', r.status, 401);
+  r = await _request('GET', '/relay/admin/identities', admin: true);
+  _check(
+    'email terhapus dari daftar identitas',
+    !r.text.contains('e2e-$_run@example.com'),
+  );
+
   final passed = _results.where((item) => item.ok).length;
   final failed = _results.length - passed;
   print('\nSUMMARY $passed/${_results.length} passed, $failed failed');
